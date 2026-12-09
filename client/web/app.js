@@ -1471,7 +1471,7 @@ function visibleUsbFiles() {
 }
 
 function isUsbImported(f) {
-  return f.imported || USB_DL.some(d => d.src === f.path && d.state === 'done');
+  return f.imported || USB_DL.some(d => (d.src === f.path || (f.burst_files && f.burst_files.some(b => b.path === d.src))) && d.state === 'done');
 }
 
 function usbThumbError(img) {
@@ -1513,7 +1513,8 @@ function renderUsb() {
         const thumb = f.thumb_path
           ? `<img loading="lazy" alt="" data-fallback="${esc(fb)}" src="/api/usb/thumb?p=${encodeURIComponent(f.thumb_path)}" onerror="usbThumbError(this)">`
           : `<div class="placeholder">${esc(fb)}</div>`;
-        const tags = (f.bit_depth >= 10 ? `<span class="bit-tag">${f.bit_depth}-bit</span>` : '')
+        const tags = (f.burst_count > 1 ? `<span class="burst-tag">×${f.burst_count}</span>` : '')
+          + (f.bit_depth >= 10 ? `<span class="bit-tag">${f.bit_depth}-bit</span>` : '')
           + (f.has_lrf ? `<span class="proxy-tag">LRF</span>` : '');
         html += `<div class="tile" data-p="${esc(f.path)}"><div class="thumb" data-act="view" title="${esc(f.name)}">${thumb}`
           + (f.type === 'video' && f.duration != null ? `<span class="dur num">${fmtDur(f.duration)}</span>` : '')
@@ -1670,15 +1671,32 @@ function openViewer(f, source = 'wifi') {
       renderUsbVideo(f.preview_path || f.path);
     } else {
       $('lbSpeed').hidden = true;
-      media.innerHTML = `<img alt="" src="/api/usb/view?p=${encodeURIComponent(f.path)}" onerror="this.src='/api/usb/thumb?p=${encodeURIComponent(f.path)}'">`;
+      const showPhoto = item => {
+        lbFile = item;
+        media.innerHTML = `<img alt="" src="/api/usb/view?p=${encodeURIComponent(item.path)}" onerror="this.src='/api/usb/thumb?p=${encodeURIComponent(item.path)}'">`;
+        $('lbName').textContent = item.name;
+      };
+      if (f.burst_files && f.burst_files.length > 1) {
+        usbSrcSel.hidden = false;
+        usbSrcSel.innerHTML = f.burst_files.map((b, i) =>
+          `<option value="${i}">${i + 1}/${f.burst_files.length}${b.imported ? ' · Saved' : ''}</option>`
+        ).join('');
+        usbSrcSel.value = '0';
+        usbSrcSel.onchange = () => {
+          const picked = f.burst_files[+usbSrcSel.value] || f;
+          showPhoto(picked);
+        };
+      }
+      showPhoto(f);
     }
     const spec = [
       f.stamp,
       fmtSize(f.size),
+      f.burst_count > 1 ? `Burst ${f.burst_count} shots` : null,
       f.res,
       f.fps ? `${+f.fps.toFixed(2)} fps` : null,
       f.bit_depth ? `${f.bit_depth}-bit${f.codec ? ' ' + f.codec : ''}` : f.codec,
-      f.has_lrf ? 'Imports original full-bit file' : 'Original file',
+      f.has_lrf ? 'Imports original full-bit file' : (f.type === 'video' ? 'Original file' : null),
       isUsbImported(f) ? 'already saved on this computer' : null,
     ].filter(Boolean).join(' · ');
     $('lbName').textContent = f.name;

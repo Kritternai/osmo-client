@@ -8,6 +8,7 @@ import io
 import json
 import os
 import queue
+import re
 import shutil
 import sys
 import threading
@@ -24,6 +25,7 @@ from .downloads import index_saved_files
 
 MEDIA_EXTS = {".MP4", ".MOV", ".JPG", ".JPEG", ".DNG"}
 VIDEO_EXTS = {".MP4", ".MOV"}
+BURST_RE = re.compile(r"^(DJI_\d{14}_\d{4}_[A-Z])_(\d+)(\.[A-Za-z0-9]+)$", re.IGNORECASE)
 THUMB_MAX_SIZE = (480, 480)
 _META_LOCK = threading.Lock()
 _THUMB_LOCKS: dict[str, threading.Lock] = {}
@@ -262,7 +264,7 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
             _save_meta_cache(meta_cache)
 
     saved = index_saved_files(dest_base)
-    items: list[dict] = []
+    raw_items: list[dict] = []
     for fp, st, mkey in entries_with_stat:
         ext = fp.suffix.upper()
         is_video = ext in VIDEO_EXTS
@@ -277,7 +279,7 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
         vmeta = meta_cache.get(mkey, {}) if is_video else {}
         imported = (fp.name, st.st_size) in saved
 
-        items.append({
+        raw_items.append({
             "name": fp.name,
             "path": str(fp),
             "rel": str(fp.relative_to(dcim)),
@@ -295,9 +297,36 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
             "duration": vmeta.get("duration"),
             "codec": vmeta.get("codec"),
             "bit_depth": vmeta.get("bit_depth"),
+            "_parent": str(fp.parent),
         })
 
-    items.sort(key=lambda x: x["stamp"], reverse=True)
+    # Collapse multi-frame burst photos (e.g. DJI_..._0027_D_001.JPG .. _005.JPG) into one card.
+    bursts: dict[tuple[str, str, str], list[tuple[int, dict]]] = {}
+    items: list[dict] = []
+    for item in raw_items:
+        m = BURST_RE.match(item["name"]) if item["type"] == "photo" else None
+        if m:
+            bkey = (item.pop("_parent"), m.group(1).upper(), m.group(3).upper())
+            bursts.setdefault(bkey, []).append((int(m.group(2)), item))
+        else:
+            item.pop("_parent", None)
+            items.append(item)
+
+    for group in bursts.values():
+        group.sort(key=lambda x: x[0])
+        if len(group) == 1:
+            items.append(group[0][1])
+            continue
+        rep = dict(group[0][1])
+        rep["imported"] = any(it["imported"] for _, it in group)
+        rep["burst_count"] = len(group)
+        rep["burst_files"] = [
+            {"name": it["name"], "path": it["path"], "size": it["size"], "day": it["day"], "imported": it["imported"]}
+            for _, it in group
+        ]
+        items.append(rep)
+
+    items.sort(key=lambda x: (x["stamp"], x["name"]), reverse=True)
     return {"ok": True, "volume": str(root.resolve()), "destination": str(dest_base), "files": items}
 
 

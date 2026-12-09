@@ -735,7 +735,7 @@ details.card[open] summary::before { content: "▾ "; }
   color: var(--faint); font-size: 11.5px; font-weight: 600; letter-spacing: .05em;
   background: radial-gradient(circle at center, #171c26 0%, #0a0d12 100%);
 }
-.thumb .dur, .thumb .badge, .thumb .proxy-tag, .thumb .bit-tag {
+.thumb .dur, .thumb .badge, .thumb .proxy-tag, .thumb .bit-tag, .thumb .burst-tag {
   font-size: 11px;
   font-weight: 650;
   padding: 2px 7px;
@@ -749,6 +749,7 @@ details.card[open] summary::before { content: "▾ "; }
 .thumb .thumb-tags { position: absolute; top: 7px; right: 7px; display: flex; gap: 4px; align-items: center; }
 .thumb .proxy-tag { color: var(--accent); }
 .thumb .bit-tag { color: var(--warn); }
+.thumb .burst-tag { color: var(--text); }
 
 .thumb .pick {
   position: absolute;
