@@ -59,6 +59,8 @@ let pendingMode = null;
 let lastCommand = 0;
 let prev = { rec: null, mode: null, photoBusy: false };
 let tab = 'cam';
+let userPickedTab = location.hash === '#usb';
+let usbAutoChecked = location.hash === '#usb';
 
 // ---- Helpers
 const pad = n => String(n).padStart(2, '0');
@@ -658,7 +660,7 @@ function render() {
   const act = s && s.active;
   $('camName').textContent = act ? act.name : 'Choose a camera';
   $('camModel').textContent = act ? act.model + (act.tested ? '' : ' · untested') : '';
-  if (select && !camAutoOpened && tab === 'cam') { camAutoOpened = true; openCams(); }
+  if (select && !camAutoOpened && tab === 'cam' && usbAutoChecked) { camAutoOpened = true; openCams(); }
   const cam = s && s.camera;
   if (select) { tone = ''; text = 'No camera'; }
   else if (off) { tone = ''; text = 'Disconnected' + (cam ? (cam.power === 'asleep' ? ' · asleep' : cam.power === 'awake' ? ' · awake' : '') : ''); }
@@ -915,8 +917,11 @@ const view = $('view');
 view.onerror = () => setTimeout(() => { if (tab === 'cam') view.src = '/stream?' + Date.now(); }, 1000);
 view.src = '/stream';
 
-function setTab(t) {
+function setTab(t, manual = true) {
+  if (manual) userPickedTab = true;
   tab = t;
+  if (t === 'usb') history.replaceState(null, '', '#usb');
+  else if (location.hash === '#usb') history.replaceState(null, '', location.pathname + location.search);
   $('tabCam').setAttribute('aria-selected', String(t === 'cam'));
   $('tabGal').setAttribute('aria-selected', String(t === 'gal'));
   $('tabUsb').setAttribute('aria-selected', String(t === 'usb'));
@@ -1412,7 +1417,7 @@ window.pollDownloads = pollDownloads;
 
 // ---- USB Offload (macOS / Mounted DCIM)
 let USB_VOLS = [], USB_FILES = [], USB_DL = [], USB_DEST = '';
-let usbFilter = 'all', usbSearch = '', usbSort = 'newest', usbBuiltFor = null;
+let usbFilter = 'all', usbSearch = '', usbSort = 'newest', usbBuiltFor = null, usbScanSeq = 0;
 const usbSelected = new Set();
 const usbByPath = new Map();
 
@@ -1445,6 +1450,7 @@ async function loadUsbFiles(volPath) {
     if (!r.ok) { toast(r.error || 'Cannot read volume', true); return; }
     USB_FILES = r.files || [];
     USB_DEST = r.destination || USB_DEST;
+    usbScanSeq++;
     usbByPath.clear();
     for (const f of USB_FILES) usbByPath.set(f.path, f);
     renderUsb();
@@ -1468,6 +1474,14 @@ function isUsbImported(f) {
   return f.imported || USB_DL.some(d => d.src === f.path && d.state === 'done');
 }
 
+function usbThumbError(img) {
+  const ph = document.createElement('div');
+  ph.className = 'placeholder';
+  ph.textContent = img.dataset.fallback || 'MEDIA';
+  img.replaceWith(ph);
+}
+window.usbThumbError = usbThumbError;
+
 function renderUsb() {
   const files = visibleUsbFiles();
   const total = USB_FILES.reduce((a, f) => a + f.size, 0);
@@ -1482,7 +1496,7 @@ function renderUsb() {
     $('usbEmpty').textContent = 'No matching media files in DCIM.';
   }
   for (const b of $('usbFilter').children) b.setAttribute('aria-pressed', String(b.dataset.f === usbFilter));
-  const stamp = [USB_FILES.length, usbFilter, usbSearch, usbSort, $('usbVol').value].join('|');
+  const stamp = [usbScanSeq, USB_FILES.length, usbFilter, usbSearch, usbSort, $('usbVol').value].join('|');
   if (stamp !== usbBuiltFor) {
     usbBuiltFor = stamp;
     const days = new Map();
@@ -1495,11 +1509,15 @@ function renderUsb() {
       const size = list.reduce((a, f) => a + f.size, 0);
       html += `<h4 class="gal-day">${esc(fmtDay(d))}<small>${list.length} · ${fmtSize(size)}</small></h4><div class="gal-grid">`;
       for (const f of list) {
+        const fb = f.ext + (f.bit_depth >= 10 ? ` · ${f.bit_depth}-bit` : '');
         const thumb = f.thumb_path
-          ? `<img loading="lazy" alt="" src="/api/usb/view?p=${encodeURIComponent(f.thumb_path)}">`
-          : `<div class="placeholder">${esc(f.ext)}${f.has_lrf ? ' · LRF' : ''}</div>`;
+          ? `<img loading="lazy" alt="" data-fallback="${esc(fb)}" src="/api/usb/thumb?p=${encodeURIComponent(f.thumb_path)}" onerror="usbThumbError(this)">`
+          : `<div class="placeholder">${esc(fb)}</div>`;
+        const tags = (f.bit_depth >= 10 ? `<span class="bit-tag">${f.bit_depth}-bit</span>` : '')
+          + (f.has_lrf ? `<span class="proxy-tag">LRF</span>` : '');
         html += `<div class="tile" data-p="${esc(f.path)}"><div class="thumb" data-act="view" title="${esc(f.name)}">${thumb}`
-          + (f.has_lrf ? `<span class="proxy-tag">LRF</span>` : '')
+          + (f.type === 'video' && f.duration != null ? `<span class="dur num">${fmtDur(f.duration)}</span>` : '')
+          + (tags ? `<div class="thumb-tags">${tags}</div>` : '')
           + `<span class="badge" hidden>✓ Imported</span><span class="pick" data-act="pick"></span>`
           + `<div class="prog" hidden><i></i></div></div>`
           + `<div class="meta"><b title="${esc(f.name)}">${esc(f.name)}</b><span class="num">${fmtSize(f.size)}</span>`
@@ -1614,19 +1632,57 @@ window.pollUsbImports = pollUsbImports;
 
 // ---- Unified Lightbox (Wi-Fi Gallery + USB Offload)
 let lbFile = null, lbSource = 'wifi';
+function bindSpeedControl(media, fps) {
+  const speed = $('lbSpeed');
+  const targets = fps ? [24, 25, 30].filter(t => t < fps * 0.99) : [];
+  speed.hidden = !(fps >= 47 && targets.length);
+  speed.innerHTML = `<option value="1">Real time</option>` + targets.map(t => `<option value="${t / fps}">As ${t} fps · ${Math.round(100 * t / fps)} %</option>`).join('');
+  speed.onchange = () => {
+    const video = media.querySelector('video');
+    if (video) { video.playbackRate = +speed.value; video.muted = +speed.value !== 1; }
+  };
+}
+
 function openViewer(f, source = 'wifi') {
   lbFile = f; lbSource = source;
   const media = $('lbMedia');
+  const usbSrcSel = $('lbUsbSource');
+  usbSrcSel.hidden = true;
   if (source === 'usb') {
     if (f.type === 'video') {
-      const srcPath = f.preview_path || f.path;
-      media.innerHTML = `<video controls autoplay playsinline src="/api/usb/view?p=${encodeURIComponent(srcPath)}"></video>`;
+      const renderUsbVideo = p => {
+        media.innerHTML = `<video controls autoplay playsinline src="/api/usb/view?p=${encodeURIComponent(p)}"></video>`;
+        const v = media.firstElementChild;
+        v.playbackRate = +$('lbSpeed').value || 1;
+        v.muted = v.playbackRate !== 1;
+        v.onerror = () => {
+          if (p !== f.path) renderUsbVideo(f.path);
+          else media.innerHTML = '<p class="gal-empty">Cannot play this video in the browser. Click Import to Mac to copy the original file.</p>';
+        };
+      };
+      if (f.has_lrf && f.preview_path) {
+        usbSrcSel.hidden = false;
+        usbSrcSel.innerHTML = `<option value="proxy">Preview: LRF proxy</option><option value="orig">Original (${f.bit_depth ? f.bit_depth + '-bit ' : ''}${esc(f.ext)})</option>`;
+        usbSrcSel.value = 'proxy';
+        usbSrcSel.onchange = () => renderUsbVideo(usbSrcSel.value === 'orig' ? f.path : f.preview_path);
+      }
+      bindSpeedControl(media, f.fps);
+      renderUsbVideo(f.preview_path || f.path);
     } else {
-      media.innerHTML = `<img alt="" src="/api/usb/view?p=${encodeURIComponent(f.path)}">`;
+      $('lbSpeed').hidden = true;
+      media.innerHTML = `<img alt="" src="/api/usb/view?p=${encodeURIComponent(f.path)}" onerror="this.src='/api/usb/thumb?p=${encodeURIComponent(f.path)}'">`;
     }
+    const spec = [
+      f.stamp,
+      fmtSize(f.size),
+      f.res,
+      f.fps ? `${+f.fps.toFixed(2)} fps` : null,
+      f.bit_depth ? `${f.bit_depth}-bit${f.codec ? ' ' + f.codec : ''}` : f.codec,
+      f.has_lrf ? 'Imports original full-bit file' : 'Original file',
+      isUsbImported(f) ? 'already imported' : null,
+    ].filter(Boolean).join(' · ');
     $('lbName').textContent = f.name;
-    $('lbInfo').textContent = [f.stamp, fmtSize(f.size), f.has_lrf ? 'LRF proxy preview' : 'Original file', isUsbImported(f) ? 'already imported' : null].filter(Boolean).join(' · ');
-    $('lbSpeed').hidden = true;
+    $('lbInfo').textContent = spec;
     $('lbStar').hidden = true;
     $('lbDelete').hidden = true;
     $('lbDownload').textContent = 'Import to Mac';
@@ -1640,14 +1696,7 @@ function openViewer(f, source = 'wifi') {
     }
     $('lbName').textContent = f.name;
     $('lbInfo').textContent = [f.stamp, fmtSize(f.size), f.res, f.fps ? `${+f.fps.toFixed(2)} fps` : null, isOnPC(f) ? 'already on this computer' : null].filter(Boolean).join(' · ');
-    const speed = $('lbSpeed');
-    const targets = f.type === 'video' && f.fps ? [24, 25, 30].filter(t => t < f.fps * 0.99) : [];
-    speed.hidden = !(f.fps >= 47 && targets.length);
-    speed.innerHTML = `<option value="1">Real time</option>` + targets.map(t => `<option value="${t / f.fps}">As ${t} fps · ${Math.round(100 * t / f.fps)} %</option>`).join('');
-    speed.onchange = () => {
-      const video = media.querySelector('video');
-      if (video) { video.playbackRate = +speed.value; video.muted = +speed.value !== 1; }
-    };
+    bindSpeedControl(media, f.type === 'video' ? f.fps : null);
     $('lbStar').hidden = false;
     $('lbDownload').textContent = 'Download';
     lightboxButtons();
@@ -1678,14 +1727,28 @@ document.addEventListener('keydown', e => {
 });
 
 // ---- Main Poll Loops
+async function maybeAutoOpenUsb() {
+  if (usbAutoChecked) return;
+  try {
+    const r = await (await fetch('/api/usb/volumes', { cache: 'no-store' })).json();
+    const vols = r.volumes || [];
+    if (!userPickedTab && tab === 'cam' && S && (S.link === 'off' || S.link === 'select') && vols.length > 0) {
+      setTab('usb', false);
+    }
+  } catch (e) {}
+  usbAutoChecked = true;
+}
+
 async function poll() {
   try {
     S = await (await fetch('/api/status', { cache: 'no-store' })).json();
     track(S);
+    if (!usbAutoChecked && S && (S.link === 'off' || S.link === 'select')) maybeAutoOpenUsb();
   } catch (e) { S = null; }
   render();
   setTimeout(poll, 300);
 }
+if (location.hash === '#usb') setTab('usb', false);
 poll();
 pollTopics();
 loadOptions();

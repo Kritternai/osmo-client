@@ -21,7 +21,7 @@ from camlink.util import log
 
 from .app import App
 from .downloads import open_folder
-from .usb import UsbImporter, is_allowed_media_path, list_dcim_files, scan_volumes
+from .usb import UsbImporter, extract_usb_thumbnail, is_allowed_media_path, list_dcim_files, scan_volumes
 
 PAGE_FILE = Path(__file__).resolve().parent / "web" / "index.html"
 WEB_FILES = {
@@ -622,6 +622,22 @@ def start_server(app: App, port: int) -> ThreadingHTTPServer:
                 q = parse_qs(urlsplit(path).query)
                 vol = q.get("v", [""])[0]
                 self._json(list_dcim_files(vol, usb_importer.base))
+            elif clean_path == "/api/usb/thumb":
+                q = parse_qs(urlsplit(path).query)
+                raw = q.get("p", [""])[0]
+                if not is_allowed_media_path(Path(raw)):
+                    self.send_error(403, "file is not inside a mounted DCIM volume")
+                    return
+                data = extract_usb_thumbnail(raw)
+                if data is None:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "max-age=86400")
+                self.end_headers()
+                self.wfile.write(data)
             elif clean_path == "/api/usb/view":
                 q = parse_qs(urlsplit(path).query)
                 self._relay_local(q.get("p", [""])[0])

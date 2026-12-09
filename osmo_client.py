@@ -70,8 +70,10 @@ async def run(args: argparse.Namespace) -> None:
         vcam = VirtualCamera(args.vcam_device)
         if await asyncio.to_thread(vcam.open):
             app.vcam = vcam
+    if args.usb:
+        args.off = True
     if not args.no_browser:
-        webbrowser.open(f"http://127.0.0.1:{args.port}/")
+        webbrowser.open(f"http://127.0.0.1:{args.port}/" + ("#usb" if args.usb else ""))
     home = args.home or wifi.current_network(args.interface)
     if home.lower().startswith(models.NAME_PREFIXES):
         home = ""                    # started while still on a camera's network: nothing to return to
@@ -179,7 +181,11 @@ async def run(args: argparse.Namespace) -> None:
                 if link is not None or joined:
                     log("Disconnected: camera released")
                 await release()
-                await app.discover(lambda: wanted() or stop.is_set())
+                if args.usb:
+                    while not wanted() and not stop.is_set():
+                        await asyncio.sleep(0.5)
+                else:
+                    await app.discover(lambda: wanted() or stop.is_set())
                 continue
             target = app.target
             known = app.registry.get(target)
@@ -371,6 +377,8 @@ def main() -> None:
     parser.add_argument("--address", help="Bluetooth address of the camera, as the page lists it (default: the "
                                           "one used last)")
     parser.add_argument("--off", action="store_true", help="start disconnected (connect from the page)")
+    parser.add_argument("--usb", action="store_true",
+                        help="USB Offload mode: start without Wi-Fi/Bluetooth and open USB Offload")
     parser.add_argument("--report", action="store_true",
                         help="camera report: once connected, check what the camera answers to each of the app's "
                              "settings (about ten minutes; everything is put back) and save a file to send to "

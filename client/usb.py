@@ -3,19 +3,140 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import io
+import json
 import os
 import queue
 import shutil
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from camlink.util import log
+import av
+from PIL import Image, ImageOps
+
+from camlink.util import data_dir, log
 
 MEDIA_EXTS = {".MP4", ".MOV", ".JPG", ".JPEG", ".DNG"}
 VIDEO_EXTS = {".MP4", ".MOV"}
+THUMB_MAX_SIZE = (480, 480)
+_META_LOCK = threading.Lock()
+_THUMB_LOCKS: dict[str, threading.Lock] = {}
+_THUMB_LOCKS_GUARD = threading.Lock()
+
+
+def _usb_cache_dir() -> Path:
+    return data_dir() / "usb-cache"
+
+
+def _meta_cache_path() -> Path:
+    return _usb_cache_dir() / "meta.json"
+
+
+def _load_meta_cache() -> dict[str, dict]:
+    path = _meta_cache_path()
+    with contextlib.suppress(OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def _save_meta_cache(cache: dict[str, dict]) -> None:
+    path = _meta_cache_path()
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        os.replace(tmp, path)
+
+
+def _probe_video(fp: Path) -> dict:
+    """Read codec, resolution, fps, duration, and bit depth from a video header."""
+    try:
+        with av.open(str(fp)) as container:
+            stream = next((s for s in container.streams if s.type == "video"), None)
+            if stream is None:
+                return {}
+            fps = round(float(stream.average_rate), 2) if stream.average_rate else None
+            duration = round(container.duration / 1_000_000, 2) if container.duration else None
+            fmt = stream.format
+            bit_depth = max((c.bits for c in fmt.components), default=8) if fmt and fmt.components else None
+            codec = (stream.codec_context.name or "").upper() or None
+            res = f"{stream.width}×{stream.height}" if stream.width and stream.height else None
+            return {
+                "res": res,
+                "fps": fps,
+                "duration": duration,
+                "codec": codec,
+                "bit_depth": bit_depth,
+            }
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _thumb_lock(key: str) -> threading.Lock:
+    with _THUMB_LOCKS_GUARD:
+        lock = _THUMB_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _THUMB_LOCKS[key] = lock
+        return lock
+
+
+def extract_usb_thumbnail(raw_path: str) -> bytes | None:
+    """Return a cached JPEG thumbnail for an image or video inside a mounted DCIM volume."""
+    fp = Path(raw_path)
+    if not is_allowed_media_path(fp):
+        return None
+    try:
+        resolved = fp.resolve()
+        st = resolved.stat()
+    except OSError:
+        return None
+
+    key = hashlib.sha256(f"{resolved}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:24]
+    cache_file = _usb_cache_dir() / "thumbs" / f"{key}.jpg"
+    if cache_file.is_file():
+        with contextlib.suppress(OSError):
+            return cache_file.read_bytes()
+
+    with _thumb_lock(key):
+        if cache_file.is_file():
+            with contextlib.suppress(OSError):
+                return cache_file.read_bytes()
+        ext = resolved.suffix.upper()
+        img: Image.Image | None = None
+        try:
+            if ext in {".JPG", ".JPEG", ".THM"}:
+                with Image.open(resolved) as opened:
+                    img = ImageOps.exif_transpose(opened).convert("RGB")
+            elif ext in VIDEO_EXTS or ext == ".LRF":
+                with av.open(str(resolved)) as container:
+                    for frame in container.decode(video=0):
+                        img = frame.to_image().convert("RGB")
+                        break
+            elif ext == ".DNG":
+                with contextlib.suppress(Exception), Image.open(resolved) as opened:
+                    img = ImageOps.exif_transpose(opened).convert("RGB")
+        except Exception:  # noqa: BLE001
+            return None
+        if img is None:
+            return None
+        img.thumbnail(THUMB_MAX_SIZE)
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=82)
+        data = buf.getvalue()
+        with contextlib.suppress(OSError):
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache_file.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, cache_file)
+        return data
 
 
 def _is_valid_dcim_root(root: Path) -> bool:
@@ -115,12 +236,32 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
             if fp.suffix.upper() in MEDIA_EXTS:
                 media_entries.append(fp)
 
-    items: list[dict] = []
+    with _META_LOCK:
+        meta_cache = _load_meta_cache()
+
+    entries_with_stat: list[tuple[Path, os.stat_result, str]] = []
+    to_probe: list[tuple[str, Path]] = []
     for fp in media_entries:
         try:
             st = fp.stat()
         except OSError:
             continue
+        mkey = f"{fp.resolve()}|{st.st_size}|{st.st_mtime_ns}"
+        entries_with_stat.append((fp, st, mkey))
+        if fp.suffix.upper() in VIDEO_EXTS and mkey not in meta_cache:
+            to_probe.append((mkey, fp))
+
+    if to_probe:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            probed = list(pool.map(lambda item: (item[0], _probe_video(item[1])), to_probe))
+        with _META_LOCK:
+            meta_cache = _load_meta_cache()
+            for mkey, info in probed:
+                meta_cache[mkey] = info
+            _save_meta_cache(meta_cache)
+
+    items: list[dict] = []
+    for fp, st, mkey in entries_with_stat:
         ext = fp.suffix.upper()
         is_video = ext in VIDEO_EXTS
         dt = datetime.fromtimestamp(st.st_mtime)
@@ -129,8 +270,9 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
         stem_upper = fp.with_suffix("").with_name(fp.stem)
         lrf = all_files.get(Path(str(stem_upper) + ".LRF"))
         thm = all_files.get(Path(str(stem_upper) + ".THM"))
-        preview_path = str(lrf) if lrf else (None if is_video else str(fp))
-        thumb_path = str(thm) if thm else (None if is_video else str(fp))
+        preview_path = str(lrf) if lrf else str(fp)
+        thumb_path = str(thm or lrf or fp) if is_video else str(fp)
+        vmeta = meta_cache.get(mkey, {}) if is_video else {}
 
         imported = False
         for candidate in (dest_base / day / fp.name, dest_base / fp.name):
@@ -152,6 +294,11 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
             "thumb_path": thumb_path,
             "has_lrf": lrf is not None,
             "imported": imported,
+            "res": vmeta.get("res"),
+            "fps": vmeta.get("fps"),
+            "duration": vmeta.get("duration"),
+            "codec": vmeta.get("codec"),
+            "bit_depth": vmeta.get("bit_depth"),
         })
 
     items.sort(key=lambda x: x["stamp"], reverse=True)
