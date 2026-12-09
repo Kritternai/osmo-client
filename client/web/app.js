@@ -1518,7 +1518,7 @@ function renderUsb() {
         html += `<div class="tile" data-p="${esc(f.path)}"><div class="thumb" data-act="view" title="${esc(f.name)}">${thumb}`
           + (f.type === 'video' && f.duration != null ? `<span class="dur num">${fmtDur(f.duration)}</span>` : '')
           + (tags ? `<div class="thumb-tags">${tags}</div>` : '')
-          + `<span class="badge" hidden>✓ Imported</span><span class="pick" data-act="pick"></span>`
+          + `<span class="badge" hidden>✓ Saved</span><span class="pick" data-act="pick"></span>`
           + `<div class="prog" hidden><i></i></div></div>`
           + `<div class="meta"><b title="${esc(f.name)}">${esc(f.name)}</b><span class="num">${fmtSize(f.size)}</span>`
           + `<span class="spacer"></span><button class="icon-btn" data-act="dl" title="Import to Mac">${ICON_DL}</button></div></div>`;
@@ -1679,7 +1679,7 @@ function openViewer(f, source = 'wifi') {
       f.fps ? `${+f.fps.toFixed(2)} fps` : null,
       f.bit_depth ? `${f.bit_depth}-bit${f.codec ? ' ' + f.codec : ''}` : f.codec,
       f.has_lrf ? 'Imports original full-bit file' : 'Original file',
-      isUsbImported(f) ? 'already imported' : null,
+      isUsbImported(f) ? 'already saved on this computer' : null,
     ].filter(Boolean).join(' · ');
     $('lbName').textContent = f.name;
     $('lbInfo').textContent = spec;

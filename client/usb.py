@@ -20,6 +20,7 @@ import av
 from PIL import Image, ImageOps
 
 from camlink.util import data_dir, log
+from .downloads import index_saved_files
 
 MEDIA_EXTS = {".MP4", ".MOV", ".JPG", ".JPEG", ".DNG"}
 VIDEO_EXTS = {".MP4", ".MOV"}
@@ -260,6 +261,7 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
                 meta_cache[mkey] = info
             _save_meta_cache(meta_cache)
 
+    saved = index_saved_files(dest_base)
     items: list[dict] = []
     for fp, st, mkey in entries_with_stat:
         ext = fp.suffix.upper()
@@ -273,13 +275,7 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
         preview_path = str(lrf) if lrf else str(fp)
         thumb_path = str(thm or lrf or fp) if is_video else str(fp)
         vmeta = meta_cache.get(mkey, {}) if is_video else {}
-
-        imported = False
-        for candidate in (dest_base / day / fp.name, dest_base / fp.name):
-            with contextlib.suppress(OSError):
-                if candidate.is_file() and candidate.stat().st_size == st.st_size:
-                    imported = True
-                    break
+        imported = (fp.name, st.st_size) in saved
 
         items.append({
             "name": fp.name,

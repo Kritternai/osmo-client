@@ -21,7 +21,9 @@ from camlink.protocol import ADDR_GIMBAL, CAMERA_HOST
 from camlink.registry import CameraRegistry
 from camlink.util import data_dir, log
 
-from .downloads import Downloader, default_download_dir
+from pathlib import Path
+
+from .downloads import Downloader, default_download_dir, index_saved_files
 from .library import MediaCache
 from .multiview import MAX_EXTRA, Tile
 from .state import CameraState
@@ -544,7 +546,8 @@ class App:
 
     def media_snapshot(self) -> dict:
         dl = self.downloader
-        files = [dict(f, downloaded=dl.is_downloaded(f["name"], f["size"]),
+        saved = index_saved_files(dl.base)
+        files = [dict(f, downloaded=(Path(f["name"]).name, f["size"]) in saved or dl.is_downloaded(f["name"], f["size"]),
                       res=cam.RESOLUTIONS.get(f.get("res_code"))) for f in self.media["files"]]
         return {"state": self.media["state"], "error": self.media["error"], "updated": self.media["updated"],
                 "stores": self.media["stores"], "files": files, "folder": str(dl.folder),

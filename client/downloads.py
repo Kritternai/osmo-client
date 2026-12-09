@@ -47,6 +47,22 @@ def open_folder(folder: Path) -> None:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def index_saved_files(base: Path) -> set[tuple[str, int]]:
+    """Return {(filename, size)} for all completed files stored anywhere under `base`."""
+    saved: set[tuple[str, int]] = set()
+    if not base.is_dir():
+        return saved
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        dp = Path(dirpath)
+        for fname in filenames:
+            if fname.startswith(".") or fname.endswith(".part"):
+                continue
+            with contextlib.suppress(OSError):
+                saved.add((fname, (dp / fname).stat().st_size))
+    return saved
+
+
 class Downloader:
     """A download queue with progress for the page. The camera can cut long transfers, so each file
     resumes with an HTTP Range request. Every camera gets its own subfolder (file names such as
