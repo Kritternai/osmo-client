@@ -1186,6 +1186,142 @@ $('galBody').addEventListener('click', e => {
   else if (act.dataset.act === 'star') toggleStar(f);
 });
 
+function attachDragSelect({ section, body, selected, getKey, onUpdate }) {
+  let suppressClick = false;
+  section.addEventListener('dragstart', e => e.preventDefault());
+  section.addEventListener('click', e => {
+    if (!suppressClick) return;
+    suppressClick = false;
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
+
+  section.addEventListener('mousedown', e => {
+    if (e.button !== 0 || section.hidden) return;
+    if (e.target.closest('.gal-bar, .gal-note, .gal-dl, .usb-hero, .gal-empty, button, a, input, select, [data-act="pick"], [data-act="star"], [data-act="dl"]')) return;
+    if (!body.querySelector('.tile')) return;
+
+    const startDocX = e.clientX + window.scrollX;
+    const startDocY = e.clientY + window.scrollY;
+    const mode = (e.metaKey || e.ctrlKey) ? 'toggle' : (e.shiftKey ? 'add' : 'replace');
+    let lastClientX = e.clientX;
+    let lastClientY = e.clientY;
+    let active = false;
+    let baseSelected = null;
+    let boxEl = null;
+    let rafId = 0;
+
+    function updateSelection() {
+      const curDocX = lastClientX + window.scrollX;
+      const curDocY = lastClientY + window.scrollY;
+      const x1 = Math.min(startDocX, curDocX);
+      const y1 = Math.min(startDocY, curDocY);
+      const x2 = Math.max(startDocX, curDocX);
+      const y2 = Math.max(startDocY, curDocY);
+
+      boxEl.style.left = (x1 - window.scrollX) + 'px';
+      boxEl.style.top = (y1 - window.scrollY) + 'px';
+      boxEl.style.width = (x2 - x1) + 'px';
+      boxEl.style.height = (y2 - y1) + 'px';
+
+      const next = mode === 'replace' ? new Set() : new Set(baseSelected);
+      for (const tile of body.querySelectorAll('.tile')) {
+        const k = getKey(tile);
+        if (!k) continue;
+        const r = tile.getBoundingClientRect();
+        const tx1 = r.left + window.scrollX;
+        const ty1 = r.top + window.scrollY;
+        const tx2 = r.right + window.scrollX;
+        const ty2 = r.bottom + window.scrollY;
+        const hit = tx2 >= x1 && tx1 <= x2 && ty2 >= y1 && ty1 <= y2;
+        if (!hit) continue;
+        if (mode === 'toggle') {
+          if (baseSelected.has(k)) next.delete(k);
+          else next.add(k);
+        } else {
+          next.add(k);
+        }
+      }
+
+      if (next.size !== selected.size || [...next].some(k => !selected.has(k))) {
+        selected.clear();
+        for (const k of next) selected.add(k);
+        onUpdate();
+      }
+    }
+
+    function autoScroll() {
+      if (!active) return;
+      const edge = 56;
+      let dy = 0;
+      if (lastClientY < edge) dy = -Math.ceil((edge - lastClientY) / 4);
+      else if (lastClientY > window.innerHeight - edge) dy = Math.ceil((lastClientY - (window.innerHeight - edge)) / 4);
+      if (dy !== 0) {
+        const before = window.scrollY;
+        window.scrollBy(0, dy);
+        if (window.scrollY !== before) updateSelection();
+      }
+      rafId = requestAnimationFrame(autoScroll);
+    }
+
+    function onMove(ev) {
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
+      if (!active) {
+        const dx = (ev.clientX + window.scrollX) - startDocX;
+        const dy = (ev.clientY + window.scrollY) - startDocY;
+        if (Math.hypot(dx, dy) < 6) return;
+        active = true;
+        baseSelected = new Set(selected);
+        boxEl = document.createElement('div');
+        boxEl.className = 'drag-select-box';
+        document.body.appendChild(boxEl);
+        document.body.classList.add('is-drag-selecting');
+        rafId = requestAnimationFrame(autoScroll);
+      }
+      updateSelection();
+    }
+
+    function cleanup(cancel) {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onCancel);
+      window.removeEventListener('keydown', onKeyDown, true);
+      cancelAnimationFrame(rafId);
+      if (boxEl) { boxEl.remove(); boxEl = null; }
+      document.body.classList.remove('is-drag-selecting');
+      if (active) {
+        if (cancel && baseSelected) {
+          selected.clear();
+          for (const k of baseSelected) selected.add(k);
+          onUpdate();
+        }
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 0);
+      }
+      active = false;
+    }
+
+    function onUp() { cleanup(false); }
+    function onCancel() { cleanup(true); }
+    function onKeyDown(ev) {
+      if (ev.key !== 'Escape') return;
+      if (active) {
+        ev.stopPropagation();
+        ev.preventDefault();
+      }
+      cleanup(true);
+    }
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onCancel);
+    window.addEventListener('keydown', onKeyDown, true);
+  });
+}
+
+attachDragSelect({ section: $('gallery'), body: $('galBody'), selected, getKey: tile => tile.dataset.k, onUpdate: updateTiles });
+
 async function toggleStar(f) {
   const on = !f.starred;
   try {
@@ -1430,6 +1566,8 @@ $('usbBody').addEventListener('click', e => {
   } else if (act.dataset.act === 'view') openViewer(f, 'usb');
   else if (act.dataset.act === 'dl') importUsbFiles([f]);
 });
+
+attachDragSelect({ section: $('usb'), body: $('usbBody'), selected: usbSelected, getKey: tile => tile.dataset.p, onUpdate: updateUsbTiles });
 
 async function importUsbFiles(files) {
   if (!files.length) return;
