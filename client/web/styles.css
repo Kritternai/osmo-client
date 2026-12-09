@@ -89,9 +89,7 @@ header.topbar {
   align-items: center;
   gap: 10px;
   padding: 10px 20px;
-  background: color-mix(in srgb, var(--bg-elev) 84%, transparent);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: color-mix(in srgb, var(--bg-elev) 96%, transparent);
   border-bottom: 1px solid var(--border);
 }
 
@@ -723,9 +721,12 @@ details.card[open] summary::before { content: "▾ "; }
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
-  transition: transform .12s, border-color .12s, box-shadow .12s;
+  contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 175px;
+  transition: border-color .12s;
 }
-.tile:hover { border-color: var(--border-2); transform: translateY(-1px); }
+.tile:hover { border-color: var(--border-2); }
 .tile.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 
 .thumb { position: relative; aspect-ratio: 16 / 9; background: #05070a; cursor: zoom-in; overflow: hidden; user-select: none; -webkit-user-select: none; }
@@ -740,8 +741,7 @@ details.card[open] summary::before { content: "▾ "; }
   font-weight: 650;
   padding: 2px 7px;
   border-radius: 6px;
-  background: rgba(8, 10, 14, .8);
-  backdrop-filter: blur(4px);
+  background: rgba(8, 10, 14, .86);
 }
 .thumb .dur, .thumb .badge { position: absolute; bottom: 7px; }
 .thumb .dur { right: 7px; }

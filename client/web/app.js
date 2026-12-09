@@ -705,6 +705,17 @@ function render() {
   pw.dataset.on = String(!off);
   pw.disabled = linkBusy;
   $('powerText').textContent = off ? 'Connect' : 'Disconnect';
+  const storage = s && s.storage;
+  if (storage) {
+    $('storageChip').hidden = false; $('storageChipText').textContent = gb(storage.free_mb);
+  } else $('storageChip').hidden = true;
+  const bat = s && s.battery;
+  if (bat) {
+    $('battChip').hidden = false; $('battChipText').textContent = bat.percent + '%';
+    $('battFill').setAttribute('width', (13 * bat.percent / 100).toFixed(1));
+  } else $('battChip').hidden = true;
+  if (tab === 'gal') $('galRefresh').disabled = (M && M.state === 'listing') || !(s && s.link === 'on' && s.connected);
+  if (tab !== 'cam') return;
 
   const rec = s && s.fresh && s.record;
   const recTag = $('recTag');
@@ -716,7 +727,6 @@ function render() {
     recTag.hidden = false;
   } else recTag.hidden = true;
 
-  const storage = s && s.storage;
   $('modeTag').hidden = !(s && s.capture_mode_name);
   if (s && s.capture_mode_name) $('modeTag').textContent = s.capture_mode_name;
   $('qualityTag').hidden = !(storage && storage.quality);
@@ -839,8 +849,7 @@ function render() {
     bar.firstElementChild.style.width = usedPct.toFixed(1) + '%';
     $('sTime').textContent = storage.time_left ? duration(storage.time_left) : '—';
     $('sShots').textContent = storage.shots_left ? nf.format(storage.shots_left) : '—';
-    $('storageChip').hidden = false; $('storageChipText').textContent = gb(storage.free_mb);
-  } else $('storageChip').hidden = true;
+  }
   const stores = (s && s.stores) || {};
   for (const [key, id] of [['internal', 'sInt'], ['sd', 'sSd']]) {
     const st2 = stores[key];
@@ -848,7 +857,6 @@ function render() {
     if (st2) $(id).textContent = `${gb(st2.free_mb)} free of ${gb(st2.total_mb)}`;
   }
 
-  const bat = s && s.battery;
   if (bat) {
     $('bPct').textContent = bat.percent + ' %';
     $('bState').textContent = bat.temp >= 60 ? 'high temp' : bat.current < -20 ? `discharging · ${-bat.current} mA` : bat.current > 20 ? `charging · ${bat.current} mA` : '';
@@ -856,12 +864,9 @@ function render() {
     bb.firstElementChild.style.width = bat.percent + '%';
     $('bVolt').textContent = (bat.voltage / 1000).toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' V';
     $('bTemp').textContent = bat.temp.toLocaleString(LOCALE, { maximumFractionDigits: 1 }) + ' °C';
-    $('battChip').hidden = false; $('battChipText').textContent = bat.percent + '%';
-    $('battFill').setAttribute('width', (13 * bat.percent / 100).toFixed(1));
-  } else $('battChip').hidden = true;
+  }
 
   renderHex(s ? s.raw_status : '');
-  if (tab === 'gal') $('galRefresh').disabled = (M && M.state === 'listing') || !(s && s.link === 'on' && s.connected);
 }
 
 function track(s) {
@@ -1134,7 +1139,7 @@ function renderGallery() {
       const size = list.reduce((a, f) => a + f.size, 0);
       html += `<h4 class="gal-day">${d === 'no date' ? d : esc(fmtDay(d))}<small>${list.length} · ${fmtSize(size)}</small></h4><div class="gal-grid">`;
       for (const f of list) {
-        const thumb = f.thumb ? `<img loading="lazy" alt="" onerror="thumbRetry(this)" src="/api/media/thumb?s=${f.storage}&p=${encodeURIComponent(f.thumb)}">` : '<div class="placeholder">MEDIA</div>';
+        const thumb = f.thumb ? `<img loading="lazy" decoding="async" alt="" onerror="thumbRetry(this)" src="/api/media/thumb?s=${f.storage}&p=${encodeURIComponent(f.thumb)}">` : '<div class="placeholder">MEDIA</div>';
         html += `<div class="tile" data-k="${esc(keyOf(f))}"><div class="thumb" data-act="view" title="${esc(f.name)}">${thumb}`
           + (f.type === 'video' ? `<span class="dur num">${fmtDur(f.duration)}</span>` : '')
           + `<span class="badge" hidden>✓ Saved</span><span class="pick" data-act="pick"></span>`
@@ -1511,7 +1516,7 @@ function renderUsb() {
       for (const f of list) {
         const fb = f.ext + (f.bit_depth >= 10 ? ` · ${f.bit_depth}-bit` : '');
         const thumb = f.thumb_path
-          ? `<img loading="lazy" alt="" data-fallback="${esc(fb)}" src="/api/usb/thumb?p=${encodeURIComponent(f.thumb_path)}" onerror="usbThumbError(this)">`
+          ? `<img loading="lazy" decoding="async" alt="" data-fallback="${esc(fb)}" src="/api/usb/thumb?p=${encodeURIComponent(f.thumb_path)}" onerror="usbThumbError(this)">`
           : `<div class="placeholder">${esc(fb)}</div>`;
         const tags = (f.burst_count > 1 ? `<span class="burst-tag">×${f.burst_count}</span>` : '')
           + (f.bit_depth >= 10 ? `<span class="bit-tag">${f.bit_depth}-bit</span>` : '')
@@ -1600,14 +1605,19 @@ async function importUsbFiles(files) {
   pollUsbImports();
 }
 
-let usbTimer = null;
+let usbTimer = null, lastUsbDlJson = '';
 async function pollUsbImports() {
   clearTimeout(usbTimer);
   try {
     const r = await (await fetch('/api/usb/imports', { cache: 'no-store' })).json();
-    USB_DL = r.items || [];
-    renderUsbImports(r.folder);
-    updateUsbTiles();
+    const items = r.items || [];
+    const sig = JSON.stringify(items);
+    if (sig !== lastUsbDlJson) {
+      lastUsbDlJson = sig;
+      USB_DL = items;
+      renderUsbImports(r.folder);
+      updateUsbTiles();
+    }
   } catch (e) {}
   const busyUsb = USB_DL.some(d => d.state === 'queued' || d.state === 'copying');
   if (tab === 'usb' || busyUsb) usbTimer = setTimeout(pollUsbImports, busyUsb ? 400 : 2000);

@@ -150,16 +150,39 @@ def _is_valid_dcim_root(root: Path) -> bool:
         return False
 
 
+_DCIM_ROOTS_CACHE: tuple[float, list[Path]] = (0.0, [])
+_DCIM_ROOTS_LOCK = threading.Lock()
+
+
+def _dcim_roots() -> list[Path]:
+    """Return resolved mounted DCIM folders, cached briefly so parallel thumb requests don't re-stat volumes."""
+    now = time.monotonic()
+    with _DCIM_ROOTS_LOCK:
+        ts, roots = _DCIM_ROOTS_CACHE
+        if now - ts < 2.0:
+            return roots
+    found: list[Path] = []
+    if sys.platform == "darwin":
+        volumes_dir = Path("/Volumes")
+        if volumes_dir.is_dir():
+            with contextlib.suppress(OSError):
+                for entry in volumes_dir.iterdir():
+                    if not entry.name.startswith(".") and not entry.is_symlink() and _is_valid_dcim_root(entry):
+                        found.append((entry.resolve() / "DCIM").resolve())
+    else:
+        found = [Path(v["dcim"]).resolve() for v in scan_volumes()]
+    with _DCIM_ROOTS_LOCK:
+        globals()["_DCIM_ROOTS_CACHE"] = (time.monotonic(), found)
+    return found
+
+
 def is_allowed_media_path(file_path: Path) -> bool:
     """Only allow reading media/proxy files inside a mounted volume's DCIM folder."""
     try:
         resolved = file_path.resolve()
         if not resolved.is_file():
             return False
-        for vol in scan_volumes():
-            dcim = Path(vol["dcim"]).resolve()
-            if resolved.is_relative_to(dcim):
-                return True
+        return any(resolved.is_relative_to(dcim) for dcim in _dcim_roots())
     except OSError:
         pass
     return False
