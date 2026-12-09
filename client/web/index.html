@@ -314,6 +314,7 @@
     </div>
     <select class="select-pill" id="usbVol" aria-label="USB volume"></select>
     <button class="btn" id="usbScanBtn">Scan USB Drives</button>
+    <button class="btn" id="usbEjectBtn" disabled title="Safely eject USB drive">Eject</button>
     <button class="btn" id="usbOpenFolder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 6.5h6l2 2h10V19H3z"/></svg>Open folder</button>
   </div>
   <div class="gal-bar">
@@ -321,6 +322,7 @@
       <button data-f="all" aria-pressed="true">All</button>
       <button data-f="video" aria-pressed="false">Videos</button>
       <button data-f="photo" aria-pressed="false">Photos</button>
+      <button data-f="10bit" aria-pressed="false">10-bit</button>
       <button data-f="new" aria-pressed="false">Not saved</button>
     </div>
     <label class="search-box">
@@ -332,10 +334,14 @@
       <option value="oldest">Oldest</option>
       <option value="largest">Largest</option>
     </select>
+    <input class="project-input" id="usbProject" type="text" placeholder="Project folder…" title="Optional subfolder under DJI Osmo">
     <label class="toggle-check"><input type="checkbox" id="usbOrganize" checked><span>Organize by date</span></label>
+    <label class="toggle-check" title="Also copy .LRF proxy videos for editing"><input type="checkbox" id="usbIncludeLrf"><span>Copy .LRF</span></label>
     <span class="gal-info num" id="usbInfo">—</span>
     <span class="spacer"></span>
+    <button class="btn" id="usbSelectAll">Select all</button>
     <button class="btn" id="usbSelectNew">Select new</button>
+    <button class="btn danger" id="usbDeleteSaved" disabled title="Delete saved files from camera to free space">Delete saved</button>
     <button class="btn primary" id="usbImport" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span id="usbImportText">Import</span></button>
   </div>
   <div class="card gal-dl" id="usbDl" hidden>
@@ -364,6 +370,8 @@
     <div class="lb-bar">
       <div class="info"><b id="lbName"></b><span id="lbInfo"></span></div>
       <select id="lbUsbSource" hidden aria-label="Preview source"></select>
+      <select id="lbLut" aria-label="Preview LUT"></select>
+      <input type="file" id="lbLutFile" accept=".cube" hidden>
       <select id="lbSpeed" hidden></select>
       <button class="btn" id="lbStar">☆ Favorite</button>
       <button class="btn danger" id="lbDelete" hidden>Delete</button>

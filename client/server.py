@@ -21,7 +21,15 @@ from camlink.util import log
 
 from .app import App
 from .downloads import open_folder
-from .usb import UsbImporter, extract_usb_thumbnail, is_allowed_media_path, list_dcim_files, scan_volumes
+from .usb import (
+    UsbImporter,
+    delete_saved_files,
+    eject_volume,
+    extract_usb_thumbnail,
+    is_allowed_media_path,
+    list_dcim_files,
+    scan_volumes,
+)
 
 PAGE_FILE = Path(__file__).resolve().parent / "web" / "index.html"
 WEB_FILES = {
@@ -541,12 +549,39 @@ def start_server(app: App, port: int) -> ThreadingHTTPServer:
                 try:
                     body = self._body()
                     organize = bool(body.get("organize", True))
-                    added = [usb_importer.add(str(i["path"]), str(i.get("day", "")), int(i.get("size", 0)), organize)
-                             for i in body["items"]]
+                    project = str(body.get("project", ""))
+                    include_lrf = bool(body.get("include_lrf", False))
+                    added = [
+                        usb_importer.add(str(i["path"]), str(i.get("day", "")), int(i.get("size", 0)),
+                                         organize, project, include_lrf)
+                        for i in body["items"]
+                    ]
                 except (ValueError, KeyError, TypeError) as error:
                     self._bad(str(error))
                     return
                 self._json({"ok": True, "queued": len(added)})
+            elif path == "/api/usb/eject":
+                try:
+                    vol = str(self._body().get("volume", ""))
+                except ValueError:
+                    self._bad("expected {volume}")
+                    return
+                if any(d["state"] in ("queued", "copying") for d in usb_importer.snapshot()):
+                    self._bad("USB import is still running")
+                    return
+                self._json(eject_volume(vol))
+            elif path == "/api/usb/delete-saved":
+                try:
+                    body = self._body()
+                    vol = str(body.get("volume", ""))
+                    paths = [str(p) for p in body["paths"]]
+                except (ValueError, KeyError, TypeError):
+                    self._bad("expected {volume, paths}")
+                    return
+                if any(d["state"] in ("queued", "copying") for d in usb_importer.snapshot()):
+                    self._bad("Wait for active USB imports to finish first")
+                    return
+                self._json(delete_saved_files(vol, paths, usb_importer.base))
             elif path.startswith("/api/usb/cancel/"):
                 usb_importer.cancel(self._tail_int() or 0)
                 self._json({"ok": True})

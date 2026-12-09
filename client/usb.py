@@ -10,6 +10,7 @@ import os
 import queue
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -353,6 +354,92 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
     return {"ok": True, "volume": str(root.resolve()), "destination": str(dest_base), "files": items}
 
 
+def _invalidate_dcim_cache() -> None:
+    with _DCIM_ROOTS_LOCK:
+        globals()["_DCIM_ROOTS_CACHE"] = (0.0, [])
+
+
+def sanitize_project_name(name: str) -> str:
+    """Turn a user-entered project/shoot name into a single safe folder segment."""
+    cleaned = re.sub(r'[\\/:*?"<>|\x00]+', "-", (name or "").strip())
+    cleaned = cleaned.replace("..", "-").strip(" .-")
+    return cleaned[:80]
+
+
+def _find_sibling_proxy(src: Path, ext_upper: str) -> Path | None:
+    for candidate in (src.with_suffix(ext_upper), src.with_suffix(ext_upper.lower())):
+        if candidate.is_file():
+            return candidate
+    with contextlib.suppress(OSError):
+        for entry in src.parent.iterdir():
+            if entry.is_file() and entry.stem == src.stem and entry.suffix.upper() == ext_upper:
+                return entry
+    return None
+
+
+def eject_volume(volume_path: str) -> dict:
+    """Safely eject a mounted DCIM USB volume."""
+    root = Path(volume_path)
+    if not _is_valid_dcim_root(root):
+        return {"ok": False, "error": "Selected volume is not a mounted DCIM drive"}
+    resolved = root.resolve()
+    if resolved in (Path("/"), Path.home()):
+        return {"ok": False, "error": "Refusing to eject system directory"}
+    _invalidate_dcim_cache()
+    try:
+        if sys.platform == "darwin":
+            proc = subprocess.run(["/usr/sbin/diskutil", "eject", str(resolved)], capture_output=True, text=True, timeout=15)
+        elif sys.platform.startswith("linux"):
+            proc = subprocess.run(["umount", str(resolved)], capture_output=True, text=True, timeout=15)
+        else:
+            return {"ok": False, "error": "Eject is only supported on macOS and Linux"}
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"ok": False, "error": str(error)}
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        return {"ok": False, "error": msg}
+    log(f"Ejected USB volume {resolved}")
+    return {"ok": True}
+
+
+def delete_saved_files(volume_path: str, paths: list[str], dest_base: Path) -> dict:
+    """Delete DCIM files from the camera volume ONLY if an identical (name, size) copy exists under `dest_base`."""
+    root = Path(volume_path)
+    if not _is_valid_dcim_root(root):
+        return {"ok": False, "error": "Selected volume has no DCIM folder", "deleted": 0, "freed_bytes": 0}
+    dcim = (root.resolve() / "DCIM").resolve()
+    saved = index_saved_files(dest_base)
+    deleted = 0
+    freed = 0
+    errors: list[str] = []
+    for raw_p in paths:
+        try:
+            fp = Path(raw_p).resolve()
+            if not fp.is_file() or not fp.is_relative_to(dcim):
+                errors.append(f"{Path(raw_p).name}: outside DCIM")
+                continue
+            st = fp.stat()
+            if (fp.name, st.st_size) not in saved:
+                errors.append(f"{fp.name}: not saved on computer yet")
+                continue
+            fp.unlink()
+            deleted += 1
+            freed += st.st_size
+            for ext in (".LRF", ".THM"):
+                proxy = _find_sibling_proxy(fp, ext)
+                if proxy is not None and proxy.resolve().is_relative_to(dcim):
+                    with contextlib.suppress(OSError):
+                        psize = proxy.stat().st_size
+                        proxy.unlink()
+                        freed += psize
+        except OSError as error:
+            errors.append(f"{Path(raw_p).name}: {error}")
+    if deleted:
+        log(f"Deleted {deleted} saved file(s) from {dcim} ({freed / 1e6:.1f} MB freed)")
+    return {"ok": len(errors) == 0, "deleted": deleted, "freed_bytes": freed, "errors": errors,
+            "error": "; ".join(errors[:3]) if errors else None}
+
+
 class UsbImporter:
     """Copies selected files from mounted USB storage to local destination with progress and cancel."""
 
@@ -364,11 +451,7 @@ class UsbImporter:
         self._next_id = 1
         threading.Thread(target=self._worker, daemon=True, name="usb-import").start()
 
-    def add(self, src_path: str, day: str, size: int, organize_by_date: bool = True) -> dict:
-        src = Path(src_path)
-        if not is_allowed_media_path(src):
-            raise ValueError("File is outside mounted DCIM volume")
-        dest_folder = (self.base / day) if (organize_by_date and day) else self.base
+    def _enqueue(self, src: Path, day: str, size: int, dest_folder: Path) -> dict:
         with self._lock:
             for item in self.items.values():
                 if item["src"] == str(src) and item["state"] in ("queued", "copying"):
@@ -390,6 +473,22 @@ class UsbImporter:
             self._next_id += 1
         self._queue.put(item["id"])
         return item
+
+    def add(self, src_path: str, day: str, size: int, organize_by_date: bool = True,
+            project: str = "", include_lrf: bool = False) -> dict:
+        src = Path(src_path)
+        if not is_allowed_media_path(src):
+            raise ValueError("File is outside mounted DCIM volume")
+        safe_project = sanitize_project_name(project)
+        root = (self.base / safe_project) if safe_project else self.base
+        dest_folder = (root / day) if (organize_by_date and day) else root
+        main_item = self._enqueue(src, day, size, dest_folder)
+        if include_lrf and src.suffix.upper() in VIDEO_EXTS:
+            lrf = _find_sibling_proxy(src, ".LRF")
+            if lrf is not None and is_allowed_media_path(lrf):
+                with contextlib.suppress(OSError):
+                    self._enqueue(lrf, day, lrf.stat().st_size, dest_folder)
+        return main_item
 
     def cancel(self, item_id: int) -> None:
         with self._lock:

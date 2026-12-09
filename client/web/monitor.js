@@ -775,5 +775,216 @@ const Monitor = (() => {
     }).catch(() => {}).finally(() => { decoding = false; });
   }
 
-  return { init, update, toggle, set, get, glReady, loadLut, clearLut, lutName, lutActive, still, resetScopes, movedScopes };
+  // ---- Lightbox LUT Preview (D-Log M -> Rec.709 built-in curve + loaded .cube 3D LUT)
+  const LB_FRAG = `#version 300 es
+    precision highp float;
+    precision highp sampler3D;
+    in vec2 vUv;
+    out vec4 outColor;
+    uniform sampler2D uSrc;
+    uniform sampler3D uLut;
+    uniform int uMode; // 1 = built-in D-Log M -> Rec.709, 2 = 3D .cube LUT
+    uniform float uLutSize;
+
+    vec3 dlogmToRec709(vec3 c) {
+      // Lift shadow floor (~0.075 in D-Log M), expand contrast around mid-grey, and boost Rec.709 chroma.
+      vec3 x = clamp((c - 0.065) / 0.875, 0.0, 1.0);
+      vec3 s = x * x * (3.0 - 2.0 * x);
+      vec3 curved = mix(x, s, 0.62);
+      curved = pow(clamp(curved, 0.0, 1.0), vec3(0.92));
+      float y = dot(curved, vec3(0.2126, 0.7152, 0.0722));
+      return clamp(mix(vec3(y), curved, 1.42), 0.0, 1.0);
+    }
+
+    void main() {
+      vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
+      vec3 src = texture(uSrc, uv).rgb;
+      vec3 col = src;
+      if (uMode == 2) {
+        col = texture(uLut, (clamp(src, 0.0, 1.0) * (uLutSize - 1.0) + 0.5) / uLutSize).rgb;
+      } else if (uMode == 1) {
+        col = dlogmToRec709(src);
+      }
+      outColor = vec4(col, 1.0);
+    }`;
+
+  function attachLightboxLut(container, mediaEl) {
+    let mode = 'off';
+    let canvas = null, lgl = null, prog = null, srcT = null, lutT = null;
+    let uSrc = null, uLut = null, uMode = null, uLutSize = null;
+    let raf = 0, ro = null, destroyed = false, uploadedCube = null;
+
+    function ensureGL() {
+      if (lgl) return true;
+      canvas = document.createElement('canvas');
+      canvas.className = 'lb-lut-canvas';
+      canvas.hidden = true;
+      container.appendChild(canvas);
+      lgl = canvas.getContext('webgl2', { premultipliedAlpha: false, alpha: false });
+      if (!lgl) return false;
+      const comp = (type, src) => {
+        const s = lgl.createShader(type);
+        lgl.shaderSource(s, src);
+        lgl.compileShader(s);
+        if (!lgl.getShaderParameter(s, lgl.COMPILE_STATUS)) throw new Error(lgl.getShaderInfoLog(s));
+        return s;
+      };
+      try {
+        prog = lgl.createProgram();
+        lgl.attachShader(prog, comp(lgl.VERTEX_SHADER, VERTEX));
+        lgl.attachShader(prog, comp(lgl.FRAGMENT_SHADER, LB_FRAG));
+        lgl.linkProgram(prog);
+        if (!lgl.getProgramParameter(prog, lgl.LINK_STATUS)) throw new Error(lgl.getProgramInfoLog(prog));
+      } catch (e) {
+        lgl = null;
+        return false;
+      }
+      lgl.useProgram(prog);
+      uSrc = lgl.getUniformLocation(prog, 'uSrc');
+      uLut = lgl.getUniformLocation(prog, 'uLut');
+      uMode = lgl.getUniformLocation(prog, 'uMode');
+      uLutSize = lgl.getUniformLocation(prog, 'uLutSize');
+      lgl.uniform1i(uSrc, 0);
+      lgl.uniform1i(uLut, 1);
+
+      const mkTex = type => {
+        const t = lgl.createTexture();
+        lgl.bindTexture(type, t);
+        lgl.texParameteri(type, lgl.TEXTURE_MIN_FILTER, lgl.LINEAR);
+        lgl.texParameteri(type, lgl.TEXTURE_MAG_FILTER, lgl.LINEAR);
+        lgl.texParameteri(type, lgl.TEXTURE_WRAP_S, lgl.CLAMP_TO_EDGE);
+        lgl.texParameteri(type, lgl.TEXTURE_WRAP_T, lgl.CLAMP_TO_EDGE);
+        if (type === lgl.TEXTURE_3D) lgl.texParameteri(type, lgl.TEXTURE_WRAP_R, lgl.CLAMP_TO_EDGE);
+        return t;
+      };
+      srcT = mkTex(lgl.TEXTURE_2D);
+      lutT = mkTex(lgl.TEXTURE_3D);
+      lgl.pixelStorei(lgl.UNPACK_ALIGNMENT, 1);
+      return true;
+    }
+
+    function syncCube() {
+      if (!lgl || !lut || uploadedCube === lut) return;
+      lgl.activeTexture(lgl.TEXTURE1);
+      lgl.bindTexture(lgl.TEXTURE_3D, lutT);
+      lgl.texImage3D(lgl.TEXTURE_3D, 0, lgl.RGB16F, lut.size, lut.size, lut.size, 0, lgl.RGB, lgl.FLOAT, lut.data);
+      uploadedCube = lut;
+    }
+
+    function mediaSize() {
+      if (mediaEl.tagName === 'VIDEO') return [mediaEl.videoWidth, mediaEl.videoHeight];
+      return [mediaEl.naturalWidth, mediaEl.naturalHeight];
+    }
+
+    function layoutCanvas() {
+      if (!canvas) return false;
+      const [mw, mh] = mediaSize();
+      if (!mw || !mh) return false;
+      const cr = container.getBoundingClientRect();
+      const mr = mediaEl.getBoundingClientRect();
+      if (!mr.width || !mr.height) return false;
+      const scale = Math.min(mr.width / mw, mr.height / mh);
+      const dw = Math.round(mw * scale);
+      const dh = Math.round(mh * scale);
+      const left = Math.round(mr.left - cr.left + (mr.width - dw) / 2);
+      const top = Math.round(mr.top - cr.top + (mr.height - dh) / 2);
+      canvas.style.left = left + 'px';
+      canvas.style.top = top + 'px';
+      canvas.style.width = dw + 'px';
+      canvas.style.height = dh + 'px';
+      if (mediaEl.tagName === 'VIDEO') {
+        const ctrlOverlap = Math.max(0, Math.round((top + dh) - (mr.bottom - 48)));
+        canvas.style.clipPath = ctrlOverlap > 0 ? `inset(0 0 ${ctrlOverlap}px 0)` : '';
+      } else {
+        canvas.style.clipPath = '';
+      }
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const tw = Math.max(2, Math.round(dw * dpr));
+      const th = Math.max(2, Math.round(dh * dpr));
+      if (canvas.width !== tw || canvas.height !== th) {
+        canvas.width = tw;
+        canvas.height = th;
+      }
+      return true;
+    }
+
+    function drawFrame() {
+      if (destroyed || mode === 'off') return;
+      if (!lgl || !layoutCanvas()) return;
+      if (mediaEl.tagName === 'VIDEO' && mediaEl.readyState < 2) return;
+      if (mediaEl.tagName === 'IMG' && !mediaEl.complete) return;
+      if (mode === 'cube' && !lut) return;
+
+      lgl.viewport(0, 0, canvas.width, canvas.height);
+      lgl.activeTexture(lgl.TEXTURE0);
+      lgl.bindTexture(lgl.TEXTURE_2D, srcT);
+      try {
+        lgl.texImage2D(lgl.TEXTURE_2D, 0, lgl.RGBA, lgl.RGBA, lgl.UNSIGNED_BYTE, mediaEl);
+      } catch (e) { return; }
+      if (mode === 'cube') syncCube();
+      lgl.uniform1i(uMode, mode === 'cube' ? 2 : 1);
+      lgl.uniform1f(uLutSize, lut ? lut.size : 2);
+      lgl.drawArrays(lgl.TRIANGLES, 0, 3);
+    }
+
+    function tick() {
+      if (destroyed || mode === 'off') { raf = 0; return; }
+      drawFrame();
+      if (mediaEl.tagName === 'VIDEO' && !mediaEl.paused && !mediaEl.ended) {
+        raf = requestAnimationFrame(tick);
+      } else {
+        raf = 0;
+      }
+    }
+
+    function schedule() {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      if (destroyed || mode === 'off') return;
+      drawFrame();
+      if (mediaEl.tagName === 'VIDEO' && !mediaEl.paused && !mediaEl.ended) {
+        raf = requestAnimationFrame(tick);
+      }
+    }
+
+    const onMediaEvent = () => schedule();
+    mediaEl.addEventListener('play', onMediaEvent);
+    mediaEl.addEventListener('seeked', onMediaEvent);
+    mediaEl.addEventListener('loadeddata', onMediaEvent);
+    mediaEl.addEventListener('load', onMediaEvent);
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => schedule());
+      ro.observe(mediaEl);
+      ro.observe(container);
+    }
+
+    return {
+      setMode(next) {
+        mode = next;
+        if (next === 'off') {
+          cancelAnimationFrame(raf);
+          raf = 0;
+          if (canvas) canvas.hidden = true;
+          return true;
+        }
+        if (!ensureGL()) return false;
+        canvas.hidden = false;
+        schedule();
+        return true;
+      },
+      destroy() {
+        destroyed = true;
+        cancelAnimationFrame(raf);
+        if (ro) ro.disconnect();
+        mediaEl.removeEventListener('play', onMediaEvent);
+        mediaEl.removeEventListener('seeked', onMediaEvent);
+        mediaEl.removeEventListener('loadeddata', onMediaEvent);
+        mediaEl.removeEventListener('load', onMediaEvent);
+        if (canvas) { canvas.remove(); canvas = null; }
+        lgl = null;
+      },
+    };
+  }
+
+  return { init, update, toggle, set, get, glReady, loadLut, clearLut, lutName, lutActive, still, resetScopes, movedScopes, attachLightboxLut };
 })();
