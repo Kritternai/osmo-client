@@ -10,7 +10,7 @@
 [![Tested with Osmo Nano · Pocket 3 · Action 4](https://img.shields.io/badge/tested%20with-Osmo%20Nano%20%C2%B7%20Pocket%203%20%C2%B7%20Action%204-1a8f42?style=for-the-badge)](#compatibility)
 [![Buy me a coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-Ko--fi-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/luisreysan)
 
-**[Features](#features)** &nbsp;·&nbsp; **[Compatibility](#compatibility)** &nbsp;·&nbsp; **[Install](#install-and-run)** &nbsp;·&nbsp; **[Webcam output](#use-the-live-view-in-other-programs)** &nbsp;·&nbsp; **[Test your camera](#test-your-camera)** &nbsp;·&nbsp; **[Troubleshooting](#troubleshooting)**
+**[Features](#features)** &nbsp;·&nbsp; **[USB Offload](#usb-offload)** &nbsp;·&nbsp; **[Compatibility](#compatibility)** &nbsp;·&nbsp; **[Install](#install-and-run)** &nbsp;·&nbsp; **[Webcam output](#use-the-live-view-in-other-programs)** &nbsp;·&nbsp; **[Test your camera](#test-your-camera)** &nbsp;·&nbsp; **[Troubleshooting](#troubleshooting)**
 
 </div>
 
@@ -22,6 +22,8 @@ macOS and Linux**.
 
 The app runs locally and opens its page in your browser at <http://127.0.0.1:8091>.
 
+> **USB Offload & Studio enhancements (`--usb`):** Use the web app without joining the camera's Wi-Fi or enabling Bluetooth. Plug in your camera over USB-C (`File Transfer`) to browse cached video/photo thumbnails, preview with a **D-Log M → Rec.709** or custom `.cube` LUT, drag-select multiple files, filter **10-bit** footage while importing full original 10-bit files, optionally copy `.LRF` proxies, organize by **Project folder** and date, collapse burst sequences, detect **`✓ Saved`** files across all subfolders, safely **Delete saved** files from the camera, and **Eject** in one click.
+>
 > **New in 1.7: the live view as a webcam too** (`--vcam`). The app can also send the picture to a
 > virtual camera (a v4l2loopback device on Linux, the OBS Virtual Camera on Windows and macOS), so another
 > program takes the picture while the page and its API keep the controls, all from one process. See
@@ -86,12 +88,13 @@ The app runs locally and opens its page in your browser at <http://127.0.0.1:809
   and microSD separately), estimated quality and bitrate, battery (%, voltage, temperature, charging), ISO and shutter in use (also in
   Auto).
 - **Gallery**: browse the camera's files by day, filter videos/photos/favorites, preview (low-resolution
-  video proxy or the photo, with resolution and frame rate), mark favorites (the camera keeps the mark),
-  watch a 48–60 fps clip slowed down to 24/25/30 fps, and **download to the computer over Wi-Fi** (queue,
-  progress, resumes if interrupted) into `DJI Osmo/<camera>` in your Videos folder (Movies on macOS). The
+  video proxy or the photo, with resolution, frame rate, and Lightbox **LUT** preview: built-in **D-Log M → Rec.709** or `.cube`), mark favorites (the camera keeps the mark),
+  watch a 48–60 fps clip slowed down to 24/25/30 fps, drag-select multiple tiles (marquee box; `Shift + drag` to add, `Cmd/Ctrl + drag` to toggle), and **download to the computer over Wi-Fi** (queue,
+  progress, resumes if interrupted) into `DJI Osmo/<camera>` in your Videos folder (Movies on macOS). Files already saved anywhere under `DJI Osmo` (including USB imports) show **`✓ Saved`**. The
   list and thumbnails are kept on the computer, so the gallery opens at once, also with the camera off.
   **Delete** files on the camera (it always asks first; start the app with `--no-delete` to hide the
   option).
+- **USB Offload** (see [USB Offload](#usb-offload)): fast USB-C DCIM offload without switching Wi-Fi or losing internet.
 - **Several cameras**: link more than one; one is active at a time. Shows whether the camera is
   asleep or on while disconnected.
 - **Shared Wi-Fi (experimental)**: instead of the computer joining the camera's Wi-Fi, the camera can join
@@ -129,6 +132,28 @@ Every other Osmo Pocket and Osmo Action: see [Compatibility](#compatibility).
 Need the camera as a webcam? Start Osmo Client with [`--vcam`](#use-the-live-view-in-other-programs),
 or use the companion app **[OsmoCam](https://github.com/luisreysan/osmocam)** (a webcam only, without
 the page).
+
+## USB Offload
+
+Transfer photos and **10-bit** video directly over **USB-C** without disconnecting your computer from the internet:
+
+1. Start Osmo Client in standalone USB mode (no Wi-Fi switching or Bluetooth scan):
+   ```sh
+   sh osmo-client.sh --usb
+   ```
+   Even when started normally without `--usb`, if the camera is disconnected over Wi-Fi and a DCIM USB drive is mounted, the page automatically opens the **USB Offload** tab.
+2. Connect the camera via USB-C and tap **File Transfer** on the camera screen. Mounted DCIM drives are **auto-detected** (or click **Scan USB Drives**).
+
+What USB Offload includes:
+
+- **10-bit detection & bit-exact import**: reads video headers (`codec`, resolution, `fps`, `duration`, `bit_depth`) to highlight `10-bit` clips and filter by **10-bit**, while always copying the full original `.MP4`/`.MOV`/`.DNG`/`.JPG` byte-for-byte.
+- **Thumbnails & Lightbox preview**: extracts and caches JPEG thumbnails from `.THM`, `.LRF`, `.MP4`, and photos. Click any tile to preview in Lightbox (switch between `.LRF` proxy and original file, adjust slow-mo playback rate for 48–60+ fps clips, and toggle a **WebGL2 LUT**: `Off`, built-in **D-Log M → Rec.709**, or a `.cube` 3D LUT).
+- **Copy `.LRF` proxies**: optional **Copy `.LRF`** toggle queues paired `.LRF` proxy files alongside originals for proxy editing workflows.
+- **Marquee drag-selection & batch tools**: click and drag across tiles to select multiple items (with edge auto-scroll; `Shift + drag` to add, `Cmd/Ctrl + drag` to toggle, `Esc` to cancel), plus **Select all**, **Select new**, search, and sort (`Newest`, `Oldest`, `Largest`).
+- **Burst photo grouping**: collapses multi-frame burst shots (`_001`–`_00N`) into a single card with a `×N` badge and a frame switcher inside Lightbox.
+- **Project folders & date organization**: set an optional **Project folder** and toggle **Organize by date** to import into `DJI Osmo/<Project>/<YYYY-MM-DD>/` (remembered in your browser).
+- **Cross-folder `✓ Saved` tracking**: indexes all files under `DJI Osmo` (both Wi-Fi downloads and USB imports) so already-saved files display **`✓ Saved`** and are skipped by **Not saved** and **Select new**.
+- **Delete saved & Eject**: **Delete saved** frees space on the camera by deleting only files verified to match a saved `(name, size)` copy on your computer (along with paired `.LRF`/`.THM` proxies). Click **Eject** when done to safely unmount the camera.
 
 ## Compatibility
 
@@ -262,6 +287,7 @@ The same on every system (`osmo-client.bat` on Windows, `sh osmo-client.sh` on m
 
 ```
 --off                     start disconnected (connect from the page)
+--usb                     USB Offload mode: start without Wi-Fi/Bluetooth and open USB Offload
 --downloads FOLDER        download folder (default: DJI Osmo in Videos, Movies on macOS)
 --interface NAME          Wi-Fi adapter to use: "Wi-Fi 2" on Windows, en0 on macOS, wlan0 on Linux
                           (default: the first one)
@@ -350,9 +376,13 @@ Code layout:
 | `client/multiview.py` | Multiview: one extra camera per tile (its own Bluetooth, network search and session) |
 | `client/report.py` | camera report (`--report`): what a camera answers to the app, saved without private data |
 | `client/state.py` | camera status parsed for the page |
-| `client/downloads.py` | download queue |
+| `client/downloads.py` | download queue and cross-folder `Saved` file index |
+| `client/usb.py` | USB DCIM scanner, thumbnail/video-metadata cache, importer, delete-saved, and eject |
 | `client/server.py` | local web server and JSON API (127.0.0.1 only) |
-| `client/web/index.html` | the page |
+| `client/web/index.html` | studio UI markup (Camera, Gallery, USB Offload, Multiview, Lightbox) |
+| `client/web/app.js` | UI state, drag-selection, USB Offload, Gallery, and Lightbox |
+| `client/web/monitor.js` | WebGL2 field monitor scopes, peaking/zebras, and Lightbox LUT renderer |
+| `client/web/styles.css` | studio themes and responsive grid layout |
 | `camlink/` | reusable protocol package: BLE, Wi-Fi (one backend per system), datalink, commands, media |
 
 ## Troubleshooting
@@ -402,7 +432,7 @@ camera's Wi-Fi password), and the name and password of a shared network you choo
 - macOS: `~/Library/Application Support/osmo-pc/cameras.json`
 - Linux: `~/.local/share/osmo-pc/cameras.json`
 
-The same folder holds the app's private Python environment and, under `media`, each camera's last file
+The same folder holds the app's private Python environment, `usb-cache` (USB thumbnails and probed video metadata), and, under `media`, each camera's last file
 list and thumbnails (so the gallery opens at once). Downloads go to the folder you choose. No
 telemetry: a camera report (`--report`) is saved as a file for you to send, never sent by the app.
 
