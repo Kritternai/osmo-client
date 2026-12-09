@@ -1184,6 +1184,42 @@ function updateTiles() {
   $('galSelect').textContent = n && fresh.every(f => selected.has(keyOf(f))) ? 'Clear selection' : 'Select new';
 }
 
+const BASE_TITLE = 'Osmo Studio';
+let galAnchor = null, usbAnchor = null;
+
+function handleTileSelectClick({ e, key, body, selected, getKey, setAnchor, getAnchor, onUpdate }) {
+  const anchor = getAnchor();
+  if (e.shiftKey && anchor && anchor !== key) {
+    const keys = [...body.querySelectorAll('.tile')].map(getKey).filter(Boolean);
+    const a = keys.indexOf(anchor), b = keys.indexOf(key);
+    if (a !== -1 && b !== -1) {
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      for (let i = lo; i <= hi; i++) selected.add(keys[i]);
+      setAnchor(key);
+      onUpdate();
+      return;
+    }
+  }
+  selected.has(key) ? selected.delete(key) : selected.add(key);
+  setAnchor(key);
+  onUpdate();
+}
+
+function updateTabTitle() {
+  const usbPending = USB_DL.filter(d => d.state === 'queued' || d.state === 'copying');
+  const galPending = DL.filter(d => d.state === 'queued' || d.state === 'downloading');
+  const pending = usbPending.length ? usbPending : galPending;
+  if (!pending.length) {
+    if (document.title !== BASE_TITLE) document.title = BASE_TITLE;
+    return;
+  }
+  const total = pending.reduce((a, d) => a + (d.size || 0), 0);
+  const done = pending.reduce((a, d) => a + (d.done || 0), 0);
+  const pct = total ? Math.min(100, Math.round(100 * done / total)) : 0;
+  const verb = usbPending.length ? 'Importing' : 'Downloading';
+  document.title = `${pct}% (${pending.length} left) · ${verb} — ${BASE_TITLE}`;
+}
+
 $('galBody').addEventListener('click', e => {
   const act = e.target.closest('[data-act]'), tile = e.target.closest('.tile');
   if (!act || !tile) return;
@@ -1191,8 +1227,16 @@ $('galBody').addEventListener('click', e => {
   if (!f) return;
   if (act.dataset.act === 'pick' || (act.dataset.act === 'view' && (e.ctrlKey || e.shiftKey || e.metaKey))) {
     e.stopPropagation();
-    selected.has(tile.dataset.k) ? selected.delete(tile.dataset.k) : selected.add(tile.dataset.k);
-    updateTiles();
+    handleTileSelectClick({
+      e,
+      key: tile.dataset.k,
+      body: $('galBody'),
+      selected,
+      getKey: t => t.dataset.k,
+      getAnchor: () => galAnchor,
+      setAnchor: k => { galAnchor = k; },
+      onUpdate: updateTiles,
+    });
   } else if (act.dataset.act === 'view') openViewer(f, 'wifi');
   else if (act.dataset.act === 'dl') download([f]);
   else if (act.dataset.act === 'star') toggleStar(f);
@@ -1399,6 +1443,7 @@ async function pollDownloads() {
     DL = r.items;
     renderDownloads(r.folder);
     updateTiles();
+    updateTabTitle();
   } catch (e) {}
   const busyDl = DL.some(d => d.state === 'queued' || d.state === 'downloading');
   if (tab === 'gal' || busyDl) dlTimer = setTimeout(pollDownloads, busyDl ? 600 : 2000);
@@ -1754,8 +1799,16 @@ $('usbBody').addEventListener('click', e => {
   if (!f) return;
   if (act.dataset.act === 'pick' || (act.dataset.act === 'view' && (e.ctrlKey || e.shiftKey || e.metaKey))) {
     e.stopPropagation();
-    usbSelected.has(f.path) ? usbSelected.delete(f.path) : usbSelected.add(f.path);
-    updateUsbTiles();
+    handleTileSelectClick({
+      e,
+      key: f.path,
+      body: $('usbBody'),
+      selected: usbSelected,
+      getKey: t => t.dataset.p,
+      getAnchor: () => usbAnchor,
+      setAnchor: k => { usbAnchor = k; },
+      onUpdate: updateUsbTiles,
+    });
   } else if (act.dataset.act === 'view') openViewer(f, 'usb');
   else if (act.dataset.act === 'dl') importUsbFiles([f]);
 });
@@ -1792,6 +1845,7 @@ async function pollUsbImports() {
       USB_DL = items;
       renderUsbImports(r.folder);
       updateUsbTiles();
+      updateTabTitle();
     }
   } catch (e) {}
   const busyUsb = USB_DL.some(d => d.state === 'queued' || d.state === 'copying');
@@ -1852,10 +1906,12 @@ function toggleLbSelect() {
   if (lbSource === 'usb') {
     const k = lbRootFile.path;
     usbSelected.has(k) ? usbSelected.delete(k) : usbSelected.add(k);
+    usbAnchor = k;
     updateUsbTiles();
   } else {
     const k = keyOf(lbRootFile);
     selected.has(k) ? selected.delete(k) : selected.add(k);
+    galAnchor = k;
     updateTiles();
   }
   updateLbControls();
