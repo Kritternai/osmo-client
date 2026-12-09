@@ -89,7 +89,7 @@ The app runs locally and opens its page in your browser at <http://127.0.0.1:809
   Auto).
 - **Gallery**: browse the camera's files by day, filter videos/photos/favorites, preview (low-resolution
   video proxy or the photo, with resolution, frame rate, and Lightbox **LUT** preview: built-in **D-Log M → Rec.709** or `.cube`), mark favorites (the camera keeps the mark),
-  watch a 48–60 fps clip slowed down to 24/25/30 fps, drag-select multiple tiles (marquee box; `Shift + drag` to add, `Cmd/Ctrl + drag` to toggle), and **download to the computer over Wi-Fi** (queue,
+  watch a 48–60 fps clip slowed down to 24/25/30 fps, drag-select multiple tiles (marquee box; `Shift + drag` to add, `Cmd/Ctrl + drag` to toggle, `Shift + Click` for ranges), **Select all**, and **download to the computer over Wi-Fi** (queue,
   progress, resumes if interrupted) into `DJI Osmo/<camera>` in your Videos folder (Movies on macOS). Files already saved anywhere under `DJI Osmo` (including USB imports) show **`✓ Saved`**. The
   list and thumbnails are kept on the computer, so the gallery opens at once, also with the camera off.
   **Delete** files on the camera (it always asks first; start the app with `--no-delete` to hide the
@@ -246,6 +246,7 @@ Stop with **Ctrl+C** in the console window: the PC's Wi-Fi goes back to the netw
    ```
    sh osmo-client.sh
    ```
+   Or double-click **`Osmo Studio (Wi-Fi).command`** (or **`Osmo Studio (USB).command`** for USB Offload without Wi-Fi) directly from Finder.
    The first run takes a minute: it creates a private Python environment and installs the
    requirements. Then the page opens in your browser.
 4. macOS asks whether **Terminal** may use **Bluetooth**: click **Allow**.
@@ -383,6 +384,9 @@ Code layout:
 | `client/web/app.js` | UI state, drag-selection, USB Offload, Gallery, and Lightbox |
 | `client/web/monitor.js` | WebGL2 field monitor scopes, peaking/zebras, and Lightbox LUT renderer |
 | `client/web/styles.css` | studio themes and responsive grid layout |
+| `Osmo Studio (USB).command` | macOS double-click launcher for standalone USB Offload (`--usb`) |
+| `Osmo Studio (Wi-Fi).command` | macOS double-click launcher for full Wi-Fi studio mode |
+| `tests/` | unit tests (`python3 -m unittest discover -s tests`) |
 | `camlink/` | reusable protocol package: BLE, Wi-Fi (one backend per system), datalink, commands, media |
 
 ## Troubleshooting

@@ -1180,7 +1180,11 @@ function updateTiles() {
   $('galDelete').textContent = n ? `Delete (${n})` : 'Delete';
   $('galDownload').disabled = n === 0;
   $('galDownloadText').textContent = n ? `Download (${n})` : 'Download';
-  const fresh = visibleFiles().filter(f => !isOnPC(f));
+  const vis = visibleFiles();
+  $('galSelectAll').disabled = vis.length === 0;
+  $('galSelectAll').textContent = vis.length && vis.every(f => selected.has(keyOf(f))) ? 'Clear all' : 'Select all';
+  const fresh = vis.filter(f => !isOnPC(f));
+  $('galSelect').disabled = fresh.length === 0 && n === 0;
   $('galSelect').textContent = n && fresh.every(f => selected.has(keyOf(f))) ? 'Clear selection' : 'Select new';
 }
 
@@ -1411,6 +1415,12 @@ for (const b of $('galFilter').children) b.onclick = () => { galFilter = b.datas
 $('galSearch').oninput = e => { galSearch = e.target.value; renderGallery(); };
 $('galSort').onchange = e => { galSort = e.target.value; renderGallery(); };
 $('galRefresh').onclick = refreshMedia;
+$('galSelectAll').onclick = () => {
+  const vis = visibleFiles();
+  if (vis.length && vis.every(f => selected.has(keyOf(f)))) selected.clear();
+  else vis.forEach(f => selected.add(keyOf(f)));
+  updateTiles();
+};
 $('galSelect').onclick = () => {
   const fresh = visibleFiles().filter(f => !isOnPC(f));
   if (selected.size && fresh.every(f => selected.has(keyOf(f)))) selected.clear();
