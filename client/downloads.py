@@ -47,9 +47,9 @@ def open_folder(folder: Path) -> None:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def index_saved_files(base: Path) -> set[tuple[str, int]]:
-    """Return {(filename, size)} for all completed files stored anywhere under `base`."""
-    saved: set[tuple[str, int]] = set()
+def index_saved_files_map(base: Path) -> dict[tuple[str, int], Path]:
+    """Return {(filename, size): path} for all completed files stored anywhere under `base`."""
+    saved: dict[tuple[str, int], Path] = {}
     if not base.is_dir():
         return saved
     for dirpath, dirnames, filenames in os.walk(base):
@@ -58,9 +58,15 @@ def index_saved_files(base: Path) -> set[tuple[str, int]]:
         for fname in filenames:
             if fname.startswith(".") or fname.endswith(".part"):
                 continue
+            fp = dp / fname
             with contextlib.suppress(OSError):
-                saved.add((fname, (dp / fname).stat().st_size))
+                saved.setdefault((fname, fp.stat().st_size), fp)
     return saved
+
+
+def index_saved_files(base: Path) -> set[tuple[str, int]]:
+    """Return {(filename, size)} for all completed files stored anywhere under `base`."""
+    return set(index_saved_files_map(base).keys())
 
 
 class Downloader:

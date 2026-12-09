@@ -147,13 +147,13 @@ Transfer photos and **10-bit** video directly over **USB-C** without disconnecti
 What USB Offload includes:
 
 - **10-bit detection & bit-exact import**: reads video headers (`codec`, resolution, `fps`, `duration`, `bit_depth`) to highlight `10-bit` clips and filter by **10-bit**, while always copying the full original `.MP4`/`.MOV`/`.DNG`/`.JPG` byte-for-byte.
-- **Thumbnails & Lightbox preview**: extracts and caches JPEG thumbnails from `.THM`, `.LRF`, `.MP4`, and photos. Click any tile to preview in Lightbox (switch between `.LRF` proxy and original file, adjust slow-mo playback rate for 48–60+ fps clips, and toggle a **WebGL2 LUT**: `Off`, built-in **D-Log M → Rec.709**, or a `.cube` 3D LUT).
-- **Copy `.LRF` proxies**: optional **Copy `.LRF`** toggle queues paired `.LRF` proxy files alongside originals for proxy editing workflows.
-- **Marquee drag-selection & batch tools**: click and drag across tiles to select multiple items (with edge auto-scroll; `Shift + drag` to add, `Cmd/Ctrl + drag` to toggle, `Esc` to cancel), plus **Select all**, **Select new**, search, and sort (`Newest`, `Oldest`, `Largest`).
+- **Thumbnails & Lightbox preview**: extracts and caches JPEG thumbnails from `.THM`, `.LRF`, `.MP4`, and photos. Click any tile to preview in Lightbox with prev/next navigation and shortcuts (`←`/`→` navigate, `L` cycle LUT, `S` select, `I` import/download, `Esc` close), `.LRF`/original switcher, slow-mo playback rate (`24/25/30 fps`), and a **WebGL2 LUT** (`Off`, built-in **D-Log M → Rec.709**, or `.cube`).
+- **Copy `.LRF` proxies & Verify SHA-256**: optional **Copy `.LRF`** queues paired `.LRF` proxy files alongside originals, and **Verify SHA-256** verifies file checksums after copying and before **Delete saved**.
+- **Marquee drag-selection & space check**: click and drag across tiles to select multiple items (with edge auto-scroll; `Shift + drag` to add, `Cmd/Ctrl + drag` to toggle, `Esc` to cancel), plus **Select all**, **Select new**, total selected size on **Import**, and free-space checks against your Mac disk.
 - **Burst photo grouping**: collapses multi-frame burst shots (`_001`–`_00N`) into a single card with a `×N` badge and a frame switcher inside Lightbox.
-- **Project folders & date organization**: set an optional **Project folder** and toggle **Organize by date** to import into `DJI Osmo/<Project>/<YYYY-MM-DD>/` (remembered in your browser).
+- **Project folders & direct Open folder**: set an optional **Project folder** and toggle **Organize by date** to import into `DJI Osmo/<Project>/<YYYY-MM-DD>/`; **Open folder** opens that project folder directly.
 - **Cross-folder `✓ Saved` tracking**: indexes all files under `DJI Osmo` (both Wi-Fi downloads and USB imports) so already-saved files display **`✓ Saved`** and are skipped by **Not saved** and **Select new**.
-- **Delete saved & Eject**: **Delete saved** frees space on the camera by deleting only files verified to match a saved `(name, size)` copy on your computer (along with paired `.LRF`/`.THM` proxies). Click **Eject** when done to safely unmount the camera.
+- **Delete saved & Eject**: **Delete saved** frees space on the camera by deleting only files verified to match a saved copy on your computer (with optional SHA-256 verification and paired `.LRF`/`.THM` cleanup). Click **Eject** when done to safely unmount the camera.
 
 ## Compatibility
 

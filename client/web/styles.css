@@ -810,6 +810,7 @@ body.is-drag-selecting, body.is-drag-selecting * { user-select: none !important;
 .usb-hero .vol-info { flex: 1 1 240px; }
 .usb-hero .vol-info b { display: block; font-size: 14px; }
 .usb-hero .vol-info span { color: var(--muted); font-size: 12.5px; }
+.usb-hero .vol-info span.warn { color: var(--danger); font-weight: 600; }
 
 /* Multiview */
 .mv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 14px; }
@@ -830,9 +831,33 @@ body.is-drag-selecting, body.is-drag-selecting * { user-select: none !important;
 /* Lightbox & Modals */
 .lightbox { position: fixed; inset: 0; z-index: 30; background: var(--scrim); backdrop-filter: blur(8px); display: grid; place-items: center; padding: 24px; }
 .lb-inner { width: min(1100px, 100%); display: grid; gap: 12px; }
+.lb-stage { position: relative; }
 .lb-media { position: relative; background: #000; border-radius: var(--radius); overflow: hidden; display: grid; place-items: center; max-height: 75vh; border: 1px solid var(--border-2); }
 .lb-media video, .lb-media img { width: 100%; max-height: 75vh; object-fit: contain; display: block; }
 .lb-lut-canvas { position: absolute; pointer-events: none; z-index: 2; }
+.lb-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  width: 38px;
+  height: 52px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, .16);
+  background: rgba(8, 10, 14, .65);
+  color: #fff;
+  font-size: 24px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: .75;
+  transition: opacity .15s, background .15s;
+}
+.lb-nav:hover:not(:disabled) { opacity: 1; background: rgba(8, 10, 14, .9); }
+.lb-nav:disabled { opacity: .2; cursor: default; }
+.lb-nav.prev { left: 10px; }
+.lb-nav.next { right: 10px; }
 .lb-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .lb-bar .info { flex: 1; min-width: 0; }
 .lb-bar .info b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

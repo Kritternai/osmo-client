@@ -1423,7 +1423,7 @@ function renderDownloads(folder) {
 window.pollDownloads = pollDownloads;
 
 // ---- USB Offload (macOS / Mounted DCIM)
-let USB_VOLS = [], USB_FILES = [], USB_DL = [], USB_DEST = '';
+let USB_VOLS = [], USB_FILES = [], USB_DL = [], USB_DEST = '', USB_DEST_FREE = null;
 let usbFilter = 'all', usbSearch = '', usbSort = 'newest', usbBuiltFor = null, usbScanSeq = 0;
 let usbVolSig = '', usbVolTimer = null;
 const usbSelected = new Set();
@@ -1437,6 +1437,8 @@ const usbByPath = new Map();
     if (o != null) $('usbOrganize').checked = o === '1';
     const l = localStorage.getItem('osmo-client.usb.lrf');
     if (l != null) $('usbIncludeLrf').checked = l === '1';
+    const v = localStorage.getItem('osmo-client.usb.verify');
+    if (v != null) $('usbVerify').checked = v === '1';
   } catch (e) {}
 })();
 
@@ -1444,15 +1446,33 @@ function safeProjectPreview(name) {
   return (name || '').trim().replace(/[\\/:*?"<>|\x00]+/g, '-').replace(/\.\./g, '-').replace(/^[ .-]+|[ .-]+$/g, '');
 }
 
+function selectedUsbBytes() {
+  const withLrf = $('usbIncludeLrf').checked;
+  let bytes = 0;
+  for (const p of usbSelected) {
+    const f = usbByPath.get(p);
+    if (f) bytes += (f.size || 0) + (withLrf ? (f.lrf_size || 0) : 0);
+  }
+  return bytes;
+}
+
 function updateUsbDestLabel() {
+  const infoEl = $('usbVolInfo');
   if (!USB_VOLS.length) {
-    $('usbVolInfo').textContent = 'Connect Osmo Nano via USB-C and select File Transfer on its screen.';
+    infoEl.classList.remove('warn');
+    infoEl.textContent = 'Connect Osmo Nano via USB-C and select File Transfer on its screen.';
     return;
   }
   const proj = safeProjectPreview($('usbProject').value);
   const org = $('usbOrganize').checked;
   const parts = [USB_DEST, proj, org ? 'YYYY-MM-DD' : ''].filter(Boolean);
-  $('usbVolInfo').textContent = `Destination: ${parts.join('/')}`;
+  const selBytes = selectedUsbBytes();
+  const lowSpace = USB_DEST_FREE != null && selBytes > USB_DEST_FREE;
+  const freeNote = USB_DEST_FREE != null ? ` · ${fmtSize(USB_DEST_FREE)} free on Mac` : '';
+  infoEl.classList.toggle('warn', lowSpace);
+  infoEl.textContent = lowSpace
+    ? `Not enough space on Mac (${fmtSize(USB_DEST_FREE)} free, selected ${fmtSize(selBytes)}) — ${parts.join('/')}`
+    : `Destination: ${parts.join('/')}${freeNote}`;
 }
 
 function scheduleUsbVolWatch() {
@@ -1467,11 +1487,12 @@ function scheduleUsbVolWatch() {
 
 async function scanUsbVolumes(opts = {}) {
   const silent = !!opts.silent;
-  let vols = [], folder = USB_DEST;
+  let vols = [], folder = USB_DEST, freeBytes = USB_DEST_FREE;
   try {
     const r = await (await fetch('/api/usb/volumes', { cache: 'no-store' })).json();
     vols = r.volumes || [];
     folder = r.folder || '';
+    if (r.dest_free_bytes != null) freeBytes = r.dest_free_bytes;
   } catch (e) { if (silent) return; }
   const nextSig = vols.map(v => `${v.path}:${v.free_mb}`).join('|');
   const pathsChanged = vols.map(v => v.path).join('|') !== USB_VOLS.map(v => v.path).join('|');
@@ -1479,6 +1500,7 @@ async function scanUsbVolumes(opts = {}) {
   usbVolSig = nextSig;
   USB_VOLS = vols;
   USB_DEST = folder;
+  USB_DEST_FREE = freeBytes;
   const sel = $('usbVol');
   const prevVol = sel.value;
   sel.innerHTML = USB_VOLS.length
@@ -1503,6 +1525,7 @@ async function loadUsbFiles(volPath) {
     if (!r.ok) { toast(r.error || 'Cannot read volume', true); return; }
     USB_FILES = r.files || [];
     USB_DEST = r.destination || USB_DEST;
+    if (r.dest_free_bytes != null) USB_DEST_FREE = r.dest_free_bytes;
     usbScanSeq++;
     usbByPath.clear();
     for (const f of USB_FILES) usbByPath.set(f.path, f);
@@ -1620,10 +1643,12 @@ function updateUsbTiles() {
     tile.querySelector('[data-act=dl]').disabled = !!d;
   }
   const n = usbSelected.size;
+  const selBytes = selectedUsbBytes();
   const vis = visibleUsbFiles();
   const busyUsb = active.size > 0;
   $('usbImport').disabled = n === 0;
-  $('usbImportText').textContent = n ? `Import (${n})` : 'Import';
+  $('usbImportText').textContent = n ? `Import (${n} · ${fmtSize(selBytes)})` : 'Import';
+  updateUsbDestLabel();
   $('usbSelectAll').disabled = vis.length === 0;
   $('usbSelectAll').textContent = vis.length && vis.every(f => usbSelected.has(f.path)) ? 'Clear all' : 'Select all';
   const fresh = vis.filter(f => !isUsbImported(f));
@@ -1653,7 +1678,11 @@ $('usbEjectBtn').onclick = async () => {
   } catch (e) { toast('Eject failed', true); updateUsbTiles(); }
 };
 $('usbOpenFolder').onclick = async () => {
-  const r = await (await fetch('/api/usb/open-folder', { method: 'POST' })).json();
+  const project = $('usbProject').value.trim();
+  const r = await (await fetch('/api/usb/open-folder', {
+    method: 'POST',
+    body: JSON.stringify({ project }),
+  })).json();
   if (!r.ok) toast(r.error, true);
 };
 for (const b of $('usbFilter').children) b.onclick = () => { usbFilter = b.dataset.f; renderUsb(); };
@@ -1669,6 +1698,10 @@ $('usbOrganize').onchange = e => {
 };
 $('usbIncludeLrf').onchange = e => {
   try { localStorage.setItem('osmo-client.usb.lrf', e.target.checked ? '1' : '0'); } catch (err) {}
+  updateUsbTiles();
+};
+$('usbVerify').onchange = e => {
+  try { localStorage.setItem('osmo-client.usb.verify', e.target.checked ? '1' : '0'); } catch (err) {}
 };
 $('usbSelectAll').onclick = () => {
   const vis = visibleUsbFiles();
@@ -1686,13 +1719,15 @@ $('usbDeleteSaved').onclick = async () => {
   const vol = $('usbVol').value;
   const targets = savedTargetsForDelete();
   if (!vol || !targets.length) return;
+  const verify = $('usbVerify').checked;
   const totalBytes = targets.reduce((a, f) => a + (f.size || 0), 0);
   const scope = usbSelected.size ? 'selected saved' : 'saved';
-  if (!confirm(`Delete ${plural(targets.length, scope + ' file')} (${fmtSize(totalBytes)}) from the camera?\nPaired .LRF/.THM proxies will also be removed. Copies on your Mac stay safe.`)) return;
+  const verifyNote = verify ? '\nSHA-256 checksums will be verified against your Mac copies first.' : '';
+  if (!confirm(`Delete ${plural(targets.length, scope + ' file')} (${fmtSize(totalBytes)}) from the camera?${verifyNote}\nPaired .LRF/.THM proxies will also be removed. Copies on your Mac stay safe.`)) return;
   try {
     const r = await (await fetch('/api/usb/delete-saved', {
       method: 'POST',
-      body: JSON.stringify({ volume: vol, paths: targets.map(f => f.path) }),
+      body: JSON.stringify({ volume: vol, paths: targets.map(f => f.path), verify }),
     })).json();
     if (r.deleted) activity(`Deleted ${plural(r.deleted, 'saved file')} (${fmtSize(r.freed_bytes || 0)} freed)`, 'ok');
     if (!r.ok) toast('Delete: ' + (r.error || 'failed'), true);
@@ -1701,7 +1736,12 @@ $('usbDeleteSaved').onclick = async () => {
   } catch (e) { toast('Delete failed', true); }
 };
 $('usbImport').onclick = () => {
-  importUsbFiles([...usbSelected].map(p => usbByPath.get(p)).filter(Boolean));
+  const files = [...usbSelected].map(p => usbByPath.get(p)).filter(Boolean);
+  const selBytes = selectedUsbBytes();
+  if (USB_DEST_FREE != null && selBytes > USB_DEST_FREE) {
+    if (!confirm(`Selected files (${fmtSize(selBytes)}) exceed free space on Mac (${fmtSize(USB_DEST_FREE)}). Import anyway?`)) return;
+  }
+  importUsbFiles(files);
   usbSelected.clear();
   updateUsbTiles();
 };
@@ -1727,11 +1767,12 @@ async function importUsbFiles(files) {
   const organize = $('usbOrganize').checked;
   const project = $('usbProject').value.trim();
   const include_lrf = $('usbIncludeLrf').checked;
+  const verify = $('usbVerify').checked;
   const items = files.map(f => ({ path: f.path, day: f.day, size: f.size }));
   try {
     const r = await (await fetch('/api/usb/import', {
       method: 'POST',
-      body: JSON.stringify({ items, organize, project, include_lrf }),
+      body: JSON.stringify({ items, organize, project, include_lrf, verify }),
     })).json();
     if (r.ok) activity(`USB import queued: ${plural(files.length, 'file')}`, 'info');
     else toast(r.error, true);
@@ -1765,7 +1806,8 @@ function renderUsbImports(folder) {
   const label = { queued: 'queued', copying: '', done: 'imported', cancelled: 'cancelled', error: 'error' };
   $('usbDlRows').innerHTML = USB_DL.slice().reverse().map(d => {
     const pct = d.size ? 100 * d.done / d.size : 0;
-    const status = d.state === 'copying' ? `${pct.toFixed(0)} % · ${fmtSize(d.done)} / ${fmtSize(d.size)}` : label[d.state];
+    const status = d.state === 'copying' ? `${pct.toFixed(0)} % · ${fmtSize(d.done)} / ${fmtSize(d.size)}`
+      : (d.state === 'done' && d.verified ? 'verified ✓' : label[d.state]);
     const cls = d.state === 'error' ? 'err' : d.state === 'done' ? 'ok' : '';
     const cancel = d.state === 'queued' || d.state === 'copying'
       ? `<button class="icon-btn" onclick="fetch('/api/usb/cancel/${d.id}',{method:'POST'}).then(pollUsbImports)">✕</button>` : '<span></span>';
@@ -1776,8 +1818,57 @@ function renderUsbImports(folder) {
 window.pollUsbImports = pollUsbImports;
 
 // ---- Unified Lightbox (Wi-Fi Gallery + USB Offload)
-let lbFile = null, lbSource = 'wifi', lbLutHandle = null;
+let lbFile = null, lbRootFile = null, lbSource = 'wifi', lbLutHandle = null;
 let lbLutMode = (() => { try { return localStorage.getItem('osmo-client.lbLut') || 'off'; } catch (e) { return 'off'; } })();
+
+function lbVisibleList() {
+  return lbSource === 'usb' ? visibleUsbFiles() : visibleFiles();
+}
+
+function lbItemSelected() {
+  if (!lbRootFile) return false;
+  return lbSource === 'usb' ? usbSelected.has(lbRootFile.path) : selected.has(keyOf(lbRootFile));
+}
+
+function updateLbControls() {
+  const list = lbVisibleList();
+  const idx = lbRootFile ? list.indexOf(lbRootFile) : -1;
+  $('lbPrev').disabled = idx <= 0;
+  $('lbNext').disabled = idx < 0 || idx >= list.length - 1;
+  const sel = lbItemSelected();
+  $('lbSelect').textContent = sel ? '✓ Selected' : 'Select';
+  $('lbSelect').classList.toggle('primary', sel);
+}
+
+function stepViewer(delta) {
+  const list = lbVisibleList();
+  const idx = lbRootFile ? list.indexOf(lbRootFile) : -1;
+  const next = list[idx + delta];
+  if (next) openViewer(next, lbSource);
+}
+
+function toggleLbSelect() {
+  if (!lbRootFile) return;
+  if (lbSource === 'usb') {
+    const k = lbRootFile.path;
+    usbSelected.has(k) ? usbSelected.delete(k) : usbSelected.add(k);
+    updateUsbTiles();
+  } else {
+    const k = keyOf(lbRootFile);
+    selected.has(k) ? selected.delete(k) : selected.add(k);
+    updateTiles();
+  }
+  updateLbControls();
+}
+
+function cycleLbLut() {
+  const modes = Monitor.lutName() ? ['off', 'dlogm', 'cube'] : ['off', 'dlogm'];
+  const next = modes[(modes.indexOf(lbLutMode) + 1) % modes.length];
+  lbLutMode = next;
+  $('lbLut').value = next;
+  try { localStorage.setItem('osmo-client.lbLut', lbLutMode); } catch (e) {}
+  if (lbLutHandle && !lbLutHandle.setMode(lbLutMode)) toast('WebGL2 unavailable for LUT preview', true);
+}
 
 function refreshLbLutOptions() {
   const sel = $('lbLut');
@@ -1839,7 +1930,7 @@ function bindSpeedControl(media, fps) {
 
 function openViewer(f, source = 'wifi') {
   if (lbLutHandle) { lbLutHandle.destroy(); lbLutHandle = null; }
-  lbFile = f; lbSource = source;
+  lbFile = f; lbRootFile = f; lbSource = source;
   const media = $('lbMedia');
   const usbSrcSel = $('lbUsbSource');
   usbSrcSel.hidden = true;
@@ -1923,6 +2014,7 @@ function openViewer(f, source = 'wifi') {
     $('lbDownload').textContent = 'Download';
     lightboxButtons();
   }
+  updateLbControls();
   $('lightbox').hidden = false;
 }
 function lightboxButtons() {
@@ -1934,8 +2026,11 @@ $('lbStar').onclick = () => { if (lbFile && lbSource === 'wifi') toggleStar(lbFi
 $('lbDelete').onclick = async () => { if (lbFile && lbSource === 'wifi' && await deleteFiles([lbFile])) closeViewer(); };
 function closeViewer() {
   if (lbLutHandle) { lbLutHandle.destroy(); lbLutHandle = null; }
-  $('lightbox').hidden = true; $('lbMedia').innerHTML = ''; lbFile = null;
+  $('lightbox').hidden = true; $('lbMedia').innerHTML = ''; lbFile = null; lbRootFile = null;
 }
+$('lbPrev').onclick = () => stepViewer(-1);
+$('lbNext').onclick = () => stepViewer(1);
+$('lbSelect').onclick = toggleLbSelect;
 $('lbClose').onclick = closeViewer;
 $('lightbox').onclick = e => { if (e.target === $('lightbox')) closeViewer(); };
 $('lbDownload').onclick = () => {
@@ -1946,9 +2041,19 @@ $('lbDownload').onclick = () => {
   closeViewer();
 };
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  if (!$('lightbox').hidden) closeViewer();
-  else if (!$('camPanel').hidden) closeCams();
+  if (e.key === 'Escape') {
+    if (!$('lightbox').hidden) closeViewer();
+    else if (!$('camPanel').hidden) closeCams();
+    return;
+  }
+  if ($('lightbox').hidden) return;
+  const tag = document.activeElement && document.activeElement.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (e.key === 'ArrowLeft') { e.preventDefault(); stepViewer(-1); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); stepViewer(1); }
+  else if (e.key === 'l' || e.key === 'L') { e.preventDefault(); cycleLbLut(); }
+  else if (e.key === 's' || e.key === 'S') { e.preventDefault(); toggleLbSelect(); }
+  else if (e.key === 'i' || e.key === 'I') { e.preventDefault(); $('lbDownload').click(); }
 });
 
 // ---- Main Poll Loops

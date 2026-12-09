@@ -26,8 +26,10 @@ from .usb import (
     delete_saved_files,
     eject_volume,
     extract_usb_thumbnail,
+    free_disk_bytes,
     is_allowed_media_path,
     list_dcim_files,
+    sanitize_project_name,
     scan_volumes,
 )
 
@@ -551,9 +553,10 @@ def start_server(app: App, port: int) -> ThreadingHTTPServer:
                     organize = bool(body.get("organize", True))
                     project = str(body.get("project", ""))
                     include_lrf = bool(body.get("include_lrf", False))
+                    verify = bool(body.get("verify", False))
                     added = [
                         usb_importer.add(str(i["path"]), str(i.get("day", "")), int(i.get("size", 0)),
-                                         organize, project, include_lrf)
+                                         organize, project, include_lrf, verify)
                         for i in body["items"]
                     ]
                 except (ValueError, KeyError, TypeError) as error:
@@ -575,13 +578,14 @@ def start_server(app: App, port: int) -> ThreadingHTTPServer:
                     body = self._body()
                     vol = str(body.get("volume", ""))
                     paths = [str(p) for p in body["paths"]]
+                    verify = bool(body.get("verify", False))
                 except (ValueError, KeyError, TypeError):
                     self._bad("expected {volume, paths}")
                     return
                 if any(d["state"] in ("queued", "copying") for d in usb_importer.snapshot()):
                     self._bad("Wait for active USB imports to finish first")
                     return
-                self._json(delete_saved_files(vol, paths, usb_importer.base))
+                self._json(delete_saved_files(vol, paths, usb_importer.base, verify=verify))
             elif path.startswith("/api/usb/cancel/"):
                 usb_importer.cancel(self._tail_int() or 0)
                 self._json({"ok": True})
@@ -589,14 +593,19 @@ def start_server(app: App, port: int) -> ThreadingHTTPServer:
                 usb_importer.clear_finished()
                 self._json({"ok": True})
             elif path == "/api/usb/open-folder":
-                folder = usb_importer.base
+                try:
+                    body = self._body()
+                except ValueError:
+                    body = {}
+                safe_proj = sanitize_project_name(str(body.get("project", "")))
+                folder = (usb_importer.base / safe_proj) if safe_proj else usb_importer.base
                 folder.mkdir(parents=True, exist_ok=True)
                 try:
                     open_folder(folder)
                 except OSError as error:
                     self._json({"ok": False, "error": f"could not open {folder}: {error}"})
                     return
-                self._json({"ok": True})
+                self._json({"ok": True, "folder": str(folder)})
             else:
                 self.send_error(404)
 
@@ -652,7 +661,11 @@ def start_server(app: App, port: int) -> ThreadingHTTPServer:
             elif path == "/api/multiview":
                 self._json(app.multiview_snapshot())
             elif path == "/api/usb/volumes":
-                self._json({"volumes": scan_volumes(), "folder": str(usb_importer.base)})
+                self._json({
+                    "volumes": scan_volumes(),
+                    "folder": str(usb_importer.base),
+                    "dest_free_bytes": free_disk_bytes(usb_importer.base),
+                })
             elif clean_path == "/api/usb/files":
                 q = parse_qs(urlsplit(path).query)
                 vol = q.get("v", [""])[0]

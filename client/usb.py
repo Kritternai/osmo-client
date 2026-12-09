@@ -22,7 +22,7 @@ import av
 from PIL import Image, ImageOps
 
 from camlink.util import data_dir, log
-from .downloads import index_saved_files
+from .downloads import index_saved_files, index_saved_files_map
 
 MEDIA_EXTS = {".MP4", ".MOV", ".JPG", ".JPEG", ".DNG"}
 VIDEO_EXTS = {".MP4", ".MOV"}
@@ -303,6 +303,11 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
         vmeta = meta_cache.get(mkey, {}) if is_video else {}
         imported = (fp.name, st.st_size) in saved
 
+        lrf_size = 0
+        if lrf is not None:
+            with contextlib.suppress(OSError):
+                lrf_size = lrf.stat().st_size
+
         raw_items.append({
             "name": fp.name,
             "path": str(fp),
@@ -315,6 +320,7 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
             "preview_path": preview_path,
             "thumb_path": thumb_path,
             "has_lrf": lrf is not None,
+            "lrf_size": lrf_size,
             "imported": imported,
             "res": vmeta.get("res"),
             "fps": vmeta.get("fps"),
@@ -351,7 +357,26 @@ def list_dcim_files(volume_path: str, dest_base: Path) -> dict:
         items.append(rep)
 
     items.sort(key=lambda x: (x["stamp"], x["name"]), reverse=True)
-    return {"ok": True, "volume": str(root.resolve()), "destination": str(dest_base), "files": items}
+    return {"ok": True, "volume": str(root.resolve()), "destination": str(dest_base),
+            "dest_free_bytes": free_disk_bytes(dest_base), "files": items}
+
+
+def free_disk_bytes(path: Path) -> int | None:
+    """Return available bytes on the filesystem containing `path` (walking up if not created yet)."""
+    cur = path
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    with contextlib.suppress(OSError):
+        return shutil.disk_usage(cur).free
+    return None
+
+
+def sha256_file(fp: Path) -> str:
+    h = hashlib.sha256()
+    with open(fp, "rb") as fh:
+        while chunk := fh.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _invalidate_dcim_cache() -> None:
@@ -402,13 +427,13 @@ def eject_volume(volume_path: str) -> dict:
     return {"ok": True}
 
 
-def delete_saved_files(volume_path: str, paths: list[str], dest_base: Path) -> dict:
-    """Delete DCIM files from the camera volume ONLY if an identical (name, size) copy exists under `dest_base`."""
+def delete_saved_files(volume_path: str, paths: list[str], dest_base: Path, verify: bool = False) -> dict:
+    """Delete DCIM files from the camera volume ONLY if an identical copy exists under `dest_base`."""
     root = Path(volume_path)
     if not _is_valid_dcim_root(root):
         return {"ok": False, "error": "Selected volume has no DCIM folder", "deleted": 0, "freed_bytes": 0}
     dcim = (root.resolve() / "DCIM").resolve()
-    saved = index_saved_files(dest_base)
+    saved_map = index_saved_files_map(dest_base)
     deleted = 0
     freed = 0
     errors: list[str] = []
@@ -419,8 +444,12 @@ def delete_saved_files(volume_path: str, paths: list[str], dest_base: Path) -> d
                 errors.append(f"{Path(raw_p).name}: outside DCIM")
                 continue
             st = fp.stat()
-            if (fp.name, st.st_size) not in saved:
+            local_copy = saved_map.get((fp.name, st.st_size))
+            if local_copy is None:
                 errors.append(f"{fp.name}: not saved on computer yet")
+                continue
+            if verify and sha256_file(fp) != sha256_file(local_copy):
+                errors.append(f"{fp.name}: SHA-256 checksum mismatch")
                 continue
             fp.unlink()
             deleted += 1
@@ -451,7 +480,7 @@ class UsbImporter:
         self._next_id = 1
         threading.Thread(target=self._worker, daemon=True, name="usb-import").start()
 
-    def _enqueue(self, src: Path, day: str, size: int, dest_folder: Path) -> dict:
+    def _enqueue(self, src: Path, day: str, size: int, dest_folder: Path, verify: bool = False) -> dict:
         with self._lock:
             for item in self.items.values():
                 if item["src"] == str(src) and item["state"] in ("queued", "copying"):
@@ -467,6 +496,8 @@ class UsbImporter:
                 "state": "queued",
                 "error": None,
                 "cancel": False,
+                "verify": verify,
+                "verified": False,
                 "folder": str(dest_folder),
             }
             self.items[item["id"]] = item
@@ -475,19 +506,19 @@ class UsbImporter:
         return item
 
     def add(self, src_path: str, day: str, size: int, organize_by_date: bool = True,
-            project: str = "", include_lrf: bool = False) -> dict:
+            project: str = "", include_lrf: bool = False, verify: bool = False) -> dict:
         src = Path(src_path)
         if not is_allowed_media_path(src):
             raise ValueError("File is outside mounted DCIM volume")
         safe_project = sanitize_project_name(project)
         root = (self.base / safe_project) if safe_project else self.base
         dest_folder = (root / day) if (organize_by_date and day) else root
-        main_item = self._enqueue(src, day, size, dest_folder)
+        main_item = self._enqueue(src, day, size, dest_folder, verify=verify)
         if include_lrf and src.suffix.upper() in VIDEO_EXTS:
             lrf = _find_sibling_proxy(src, ".LRF")
             if lrf is not None and is_allowed_media_path(lrf):
                 with contextlib.suppress(OSError):
-                    self._enqueue(lrf, day, lrf.stat().st_size, dest_folder)
+                    self._enqueue(lrf, day, lrf.stat().st_size, dest_folder, verify=verify)
         return main_item
 
     def cancel(self, item_id: int) -> None:
@@ -528,12 +559,16 @@ class UsbImporter:
         final = folder / item["name"]
         size = src.stat().st_size
         item["size"] = size
+        verify = bool(item.get("verify"))
         if final.exists() and final.stat().st_size == size:
-            item["done"], item["state"] = size, "done"
+            if verify and sha256_file(src) != sha256_file(final):
+                raise ValueError("Existing file SHA-256 checksum mismatch")
+            item["done"], item["state"], item["verified"] = size, "done", verify
             return
         part = final.with_name(final.name + ".part")
         started = time.monotonic()
         copied = 0
+        src_hash = hashlib.sha256() if verify else None
         with open(src, "rb") as fin, open(part, "wb") as fout:
             while True:
                 if item["cancel"]:
@@ -546,12 +581,18 @@ class UsbImporter:
                 if not chunk:
                     break
                 fout.write(chunk)
+                if src_hash is not None:
+                    src_hash.update(chunk)
                 copied += len(chunk)
                 item["done"] = copied
                 elapsed = time.monotonic() - started
                 if elapsed > 0.2:
                     item["speed"] = int(copied / elapsed)
+        if src_hash is not None and sha256_file(part) != src_hash.hexdigest():
+            with contextlib.suppress(OSError):
+                part.unlink()
+            raise ValueError("SHA-256 checksum mismatch")
         shutil.copystat(src, part)
         os.replace(part, final)
-        item["state"], item["error"] = "done", None
+        item["state"], item["error"], item["verified"] = "done", None, verify
         log(f"USB imported {item['name']} ({size / 1e6:.1f} MB) -> {final}")
