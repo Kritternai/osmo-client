@@ -21,10 +21,15 @@ from camlink.util import log
 
 from .app import App
 from .downloads import open_folder
+from .usb import UsbImporter, is_allowed_media_path, list_dcim_files, scan_volumes
 
 PAGE_FILE = Path(__file__).resolve().parent / "web" / "index.html"
-WEB_FILES = {"/monitor.js": ("monitor.js", "text/javascript; charset=utf-8")}   # other files the page loads
-CONTENT_TYPES = {"LRF": "video/mp4", "MP4": "video/mp4", "THM": "image/jpeg", "JPG": "image/jpeg"}
+WEB_FILES = {
+    "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+}
+CONTENT_TYPES = {"LRF": "video/mp4", "MP4": "video/mp4", "MOV": "video/quicktime", "THM": "image/jpeg", "JPG": "image/jpeg", "JPEG": "image/jpeg", "DNG": "image/x-adobe-dng"}
 
 
 def _builtin_formats(tables: dict, mode: int | None) -> list[tuple[int, int]]:
@@ -145,6 +150,8 @@ class _Server(ThreadingHTTPServer):
 
 
 def start_server(app: App, port: int) -> ThreadingHTTPServer:
+    usb_importer = UsbImporter(app.downloader.base)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args) -> None:
             pass
@@ -200,6 +207,53 @@ def start_server(app: App, port: int) -> ThreadingHTTPServer:
                 with contextlib.suppress(OSError):
                     while chunk := upstream.read(1 << 16):
                         self.wfile.write(chunk)
+
+        def _relay_local(self, raw_path: str) -> None:
+            """Serve a local media/proxy file from a mounted DCIM volume with Range support."""
+            fp = Path(raw_path)
+            if not is_allowed_media_path(fp):
+                self.send_error(403, "file is not inside a mounted DCIM volume")
+                return
+            size = fp.stat().st_size
+            ctype = CONTENT_TYPES.get(fp.suffix.lstrip(".").upper(), "application/octet-stream")
+            range_hdr = self.headers.get("Range")
+            start, end = 0, size - 1
+            status = 200
+            if range_hdr and range_hdr.startswith("bytes="):
+                spec = range_hdr[6:].split(",", 1)[0].strip()
+                lo, _, hi = spec.partition("-")
+                try:
+                    if lo:
+                        start = max(0, int(lo))
+                        end = min(size - 1, int(hi)) if hi else size - 1
+                    elif hi:
+                        start = max(0, size - int(hi))
+                    if start <= end < size:
+                        status = 206
+                    else:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.end_headers()
+                        return
+                except ValueError:
+                    start, end, status = 0, size - 1, 200
+            length = max(0, end - start + 1)
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            with open(fp, "rb") as fh, contextlib.suppress(OSError):
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(1 << 16, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
 
         def _stream(self, source=app) -> None:
             """Live view as MJPEG (the active camera's, or a Multiview tile's)."""
@@ -483,14 +537,40 @@ def start_server(app: App, port: int) -> ThreadingHTTPServer:
                     self._json({"ok": False, "error": f"could not open {folder}: {error}"})
                     return
                 self._json({"ok": True})
+            elif path == "/api/usb/import":
+                try:
+                    body = self._body()
+                    organize = bool(body.get("organize", True))
+                    added = [usb_importer.add(str(i["path"]), str(i.get("day", "")), int(i.get("size", 0)), organize)
+                             for i in body["items"]]
+                except (ValueError, KeyError, TypeError) as error:
+                    self._bad(str(error))
+                    return
+                self._json({"ok": True, "queued": len(added)})
+            elif path.startswith("/api/usb/cancel/"):
+                usb_importer.cancel(self._tail_int() or 0)
+                self._json({"ok": True})
+            elif path == "/api/usb/clear":
+                usb_importer.clear_finished()
+                self._json({"ok": True})
+            elif path == "/api/usb/open-folder":
+                folder = usb_importer.base
+                folder.mkdir(parents=True, exist_ok=True)
+                try:
+                    open_folder(folder)
+                except OSError as error:
+                    self._json({"ok": False, "error": f"could not open {folder}: {error}"})
+                    return
+                self._json({"ok": True})
             else:
                 self.send_error(404)
 
         # ---- GET: page, state, files, live view
         def do_GET(self) -> None:
             path = self.path
-            if path == "/" or path in WEB_FILES:
-                name, ctype = WEB_FILES.get(path, ("index.html", "text/html; charset=utf-8"))
+            clean_path = urlsplit(path).path
+            if clean_path == "/" or clean_path in WEB_FILES:
+                name, ctype = WEB_FILES.get(clean_path, ("index.html", "text/html; charset=utf-8"))
                 body = (PAGE_FILE.parent / name).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
@@ -536,6 +616,17 @@ def start_server(app: App, port: int) -> ThreadingHTTPServer:
                 self._stream()
             elif path == "/api/multiview":
                 self._json(app.multiview_snapshot())
+            elif path == "/api/usb/volumes":
+                self._json({"volumes": scan_volumes(), "folder": str(usb_importer.base)})
+            elif clean_path == "/api/usb/files":
+                q = parse_qs(urlsplit(path).query)
+                vol = q.get("v", [""])[0]
+                self._json(list_dcim_files(vol, usb_importer.base))
+            elif clean_path == "/api/usb/view":
+                q = parse_qs(urlsplit(path).query)
+                self._relay_local(q.get("p", [""])[0])
+            elif path == "/api/usb/imports":
+                self._json({"items": usb_importer.snapshot(), "folder": str(usb_importer.base)})
             elif path.startswith("/frame.jpg"):
                 jpeg = _jpeg(app)
                 if jpeg is None:
